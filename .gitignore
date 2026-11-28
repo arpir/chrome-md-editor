@@ -32,3 +32,12 @@ dist-ssr
 
 # Local Playwright profile for extension E2E
 .playwright-chrome-md-editor/
+
+# QA 脚本与浏览器验证产物（scripts/qa/*.mjs 入库，截图与日志不入库）
+/scripts/qa/*.png
+scripts/qa/*.log
+/*.png
+/*.log
+
+# Windows Explorer thumbnails
+Thumbs.db
