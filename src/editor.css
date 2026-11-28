@@ -375,9 +375,219 @@ body {
 /* Preview Container */
 .preview-container {
   flex: 1;
+  min-width: 0;
   overflow-y: auto;
   padding: 24px 32px;
   background: var(--bg-primary);
+  scrollbar-width: none; /* Firefox */
+}
+
+/* 隐藏滚动条，保留滚动能力 */
+.preview-container::-webkit-scrollbar {
+  width: 0;
+  height: 0;
+}
+
+/* 预览区主体：正文 + 右侧文章导航（绝对定位覆盖） */
+.preview-body {
+  position: relative;
+  display: flex;
+  flex: 1;
+  min-height: 0;
+  overflow: hidden;
+}
+
+/* ==========================================
+   文章导航（TOC）：仅纯预览模式显示
+   样式参考 auto-toc octotree-edge：右侧窄栏、
+   条目 hover 变亮、active 加深 + 行尾横杠标记
+   ========================================== */
+.article-nav {
+  position: absolute;
+  top: 0;
+  right: 0;
+  bottom: 0;
+  width: 300px;
+  padding: 12px 8px 16px 6px;
+  overflow-y: hidden;
+  background: var(--bg-secondary);
+  border-left: 1px solid var(--border-primary);
+  scrollbar-width: none; /* 隐藏导航自身滚动条 */
+  user-select: none;
+  z-index: 4;
+  /* 收起：整体移出，只留 12px 细栏（transform 走合成层，不触发重排） */
+  transform: translateX(288px);
+  transition: transform var(--transition-normal), box-shadow var(--transition-normal);
+  will-change: transform;
+}
+
+/* 收起态完全隐藏内容，只留一条与文件面板一致的分隔线 */
+.article-nav .toc-list {
+  opacity: 0;
+  visibility: hidden;
+  transition: opacity var(--transition-fast);
+}
+
+/* 仅鼠标悬停时展开（不加阴影，左边框与 .file-sidebar 的 border-primary 一致）*/
+.article-nav:hover {
+  transform: translateX(0);
+  overflow-y: auto;
+}
+
+.article-nav:hover .toc-list {
+  opacity: 1;
+  visibility: visible;
+  /* 等面板展开后再淡入，防止过渡中漏出内容 */
+  transition: opacity 100ms ease 80ms;
+}
+
+.article-nav[hidden] {
+  display: none;
+}
+
+.article-nav .toc-list,
+.article-nav .toc-children {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+}
+
+.article-nav .toc-list > li:first-child {
+  margin-top: 0;
+}
+
+.article-nav li {
+  margin: 0;
+  padding: 0;
+}
+
+/* 子级不缩进，靠序号区分层级（与参考样式一致） */
+.article-nav .toc-children {
+  padding-left: 0;
+}
+
+.article-nav .toc-row {
+  position: relative;
+  display: grid;
+  grid-template-columns: 30px minmax(0, 1fr) 14px;
+  align-items: start;
+  gap: 8px;
+  margin: 0 4px;
+  padding: 10px 6px;
+  border-bottom: 1px solid var(--border-subtle);
+  border-radius: 6px;
+  transition: background var(--transition-fast);
+}
+
+/* 仅全文最后一个条目无分隔线（由 JS 添加 toc-last，避免嵌套层末尾在中间造成断线） */
+.article-nav li.toc-last > .toc-row {
+  border-bottom: none;
+}
+
+.article-nav .toc-row:hover {
+  background: var(--bg-hover);
+}
+
+/* 层级序号：左对齐 */
+.article-nav .toc-num {
+  font-size: 11px;
+  line-height: 1.5;
+  color: var(--text-muted);
+  text-align: left;
+  font-variant-numeric: tabular-nums;
+}
+
+.article-nav .toc-link {
+  display: block;
+  overflow: hidden;
+  min-width: 0;
+  padding: 0;
+  font-size: 12px;
+  line-height: 1.5;
+  color: var(--text-secondary);
+  text-decoration: none;
+  white-space: normal;
+  overflow-wrap: anywhere;
+  transition: color var(--transition-fast);
+}
+
+.article-nav .toc-link:hover {
+  color: var(--text-primary);
+}
+
+/* 当前阅读项：圆角内嵌高亮块，分隔线在此断开 */
+.article-nav li.active > .toc-row {
+  background: var(--accent-glow);
+  border-bottom-color: transparent;
+}
+
+/* 当前阅读项：圆角内嵌高亮块，分隔线在此断开 */
+.article-nav li.active > .toc-row {
+  background: var(--accent-glow);
+  border-bottom-color: transparent;
+}
+
+/* 当前项方块变实心（不透明背景自然遮住背后的连线）*/
+.article-nav li.active > .toc-row .toc-marker {
+  background: var(--accent);
+  border-color: var(--accent);
+}
+
+.article-nav li.active > .toc-row > .toc-link {
+  color: var(--text-accent);
+  font-weight: 500;
+}
+
+.article-nav li.active > .toc-row > .toc-num {
+  color: var(--text-accent);
+}
+
+.article-nav li.active-path > .toc-row > .toc-num {
+  color: var(--text-secondary);
+}
+
+/* 右侧缩略轨道：每个标题一个小方块 */
+.article-nav .toc-marker {
+  position: relative;
+  z-index: 2; /* 叠在连线上，靠不透明背景遮住线段 */
+  align-self: center;
+  width: 10px;
+  height: 10px;
+  min-height: 0;
+  border-radius: 3px;
+  background: var(--bg-tertiary);
+  border: 1px solid var(--border-primary);
+  transition: background var(--transition-fast), border-color var(--transition-fast);
+}
+
+/* 连接线：每行在方块列位置画一段竖线，行间首尾相接形成时间轴 */
+.article-nav .toc-row::after {
+  content: '';
+  position: absolute;
+  z-index: 1;
+  right: 15.5px; /* 对齐方块中心（实测行右边距 16px）*/
+  top: -1px; /* 上提 1px 跨过行底边框，避免断线 */
+  bottom: -1px;
+  width: 1px;
+  background: var(--border-primary);
+}
+
+/* 首尾连线各裁到方块中心，不外伸 */
+.article-nav .toc-list > li:first-child > .toc-row::after {
+  top: 50%;
+}
+
+.article-nav li.toc-last > .toc-row::after {
+  bottom: 50%;
+}
+
+.article-nav .toc-row:hover .toc-marker {
+  border-color: var(--text-muted);
+}
+
+.article-nav li.active > .toc-row .toc-marker {
+  background: var(--text-muted);
+  border-color: var(--text-muted);
 }
 
 /* ==========================================

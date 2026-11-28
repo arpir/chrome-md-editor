@@ -26,6 +26,7 @@ import {
 } from './image-support.js';
 import { resolvePreviewLinkClickTarget } from './link-support.js';
 import { showOnboarding, hideOnboarding } from './onboarding.js';
+import { createArticleNav } from './article-nav.js';
 import { initFeedbackButton } from './feedback.js';
 import { rememberLastFile, loadLastFile } from './session-restore.js';
 import { htmlToMarkdown } from './html-to-markdown.js';
@@ -151,6 +152,7 @@ md.use(function taskListPlugin(md) {
 // 状态管理
 // ==========================================
 let editor = null;
+let articleNav = null; // 文章导航（纯预览模式）
 let currentFileHandle = null;
 let isModified = false;
 let currentTheme = localStorage.getItem('md-editor-theme') || 'dark';
@@ -396,6 +398,9 @@ async function doUpdatePreview() {
   } else {
     setTranslateUiState({ active: false });
   }
+
+  // 文章导航：每次重新渲染后重建标题索引
+  if (articleNav) articleNav.refresh();
 }
 
 async function getTranslateSettings() {
@@ -1402,6 +1407,10 @@ function setViewMode(mode) {
 
   document.getElementById('editorMain').setAttribute('data-mode', mode);
 
+  // 文章导航：仅纯预览模式显示
+  const nav = document.getElementById('articleNav');
+  if (nav) nav.hidden = mode !== 'preview';
+
   // 更新按钮状态
   document.querySelectorAll('.view-btn').forEach(btn => {
     btn.classList.toggle('active', btn.dataset.mode === mode);
@@ -2068,6 +2077,12 @@ function init() {
 
   // 初始化分屏拖拽
   initResizer();
+
+  // 初始化文章导航（纯预览模式）
+  articleNav = createArticleNav({
+    previewContainer: document.getElementById('previewContainer'),
+    navEl: document.getElementById('articleNav'),
+  });
 
   // 初始化预览区可编辑
   initPreviewEditing();

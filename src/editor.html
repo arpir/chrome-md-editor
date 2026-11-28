@@ -552,10 +552,16 @@
           <span id="previewPanelTitle">预览</span>
           <span class="panel-header-meta" id="translateStatus" hidden></span>
         </div>
-        <div
-          class="preview-container markdown-body"
-          id="previewContainer"
-        ></div>
+        <div class="preview-body" id="previewBody">
+          <div
+            class="preview-container markdown-body"
+            id="previewContainer"
+          ></div>
+          <!-- 文章导航：仅纯预览模式显示 -->
+          <nav class="article-nav" id="articleNav" aria-label="文章导航" hidden>
+            <ul class="toc-list"></ul>
+          </nav>
+        </div>
       </div>
     </main>
 
