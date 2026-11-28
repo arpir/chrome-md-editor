@@ -37,6 +37,12 @@ import {
   CLAIM_HEARTBEAT_MS,
 } from './file-claims.js';
 import {
+  saveDirectoryHandle,
+  loadDirectoryHandle,
+  saveFileRecord,
+  loadFileRecord,
+} from './handle-store.js';
+import {
   selectionInsideRoot,
   toggleMarkOnRange,
 } from './preview-format.js';
@@ -1247,6 +1253,7 @@ async function handleSaveAs() {
     markSaved();
     releaseCurrentFile();
     claimCurrentFile(savedName, null);
+    await rememberFileHandleRecord(savedName, null);
     await rememberCurrentDocument({ filename: savedName });
     showToast('文件已保存', 'success');
   } catch (err) {
@@ -1264,6 +1271,7 @@ function handleNew() {
   }
   currentFileHandle = null;
   releaseCurrentFile();
+  rememberFileHandleRecord();
   clearCurrentDocumentContext();
   setEditorContent('');
   updateFilename('未打开文件');
@@ -1675,6 +1683,7 @@ function bindEvents() {
         updateFilename(file.name);
         currentFileHandle = null; // 拖拽打开无 handle
         releaseCurrentFile();
+        rememberFileHandleRecord();
         clearCurrentDocumentContext();
         markSaved();
         await rememberCurrentDocument({ filename: file.name });
@@ -1815,9 +1824,145 @@ function blobToDataUrl(blob) {
 let directoryHandle = null;
 let isSidebarCollapsed = localStorage.getItem('md-sidebar-collapsed') === 'true';
 
+// ==========================================
+// 句柄持久化：免弹窗恢复上次的文件夹与文档
+// ==========================================
+let pendingDirectoryHandle = null; // 已保管但待授权的文件夹句柄
+let gestureRetryInstalled = false;
+
+function hasFsPermissionApi(handle) {
+  return (
+    typeof handle?.queryPermission === 'function' &&
+    typeof handle?.requestPermission === 'function'
+  );
+}
+
+async function queryReadWrite(handle) {
+  if (!hasFsPermissionApi(handle)) return 'granted';
+  try {
+    return await handle.queryPermission({ mode: 'readwrite' });
+  } catch {
+    return 'prompt';
+  }
+}
+
+async function requestReadWrite(handle) {
+  if (!hasFsPermissionApi(handle)) return 'granted';
+  try {
+    return await handle.requestPermission({ mode: 'readwrite' });
+  } catch {
+    return 'denied';
+  }
+}
+
+/** 记住当前文档的文件句柄；无句柄（新建 / 拖入 / file://）时清除记录 */
+async function rememberFileHandleRecord(name, relativePath) {
+  if (!currentFileHandle) {
+    await saveFileRecord(null);
+    return;
+  }
+  await saveFileRecord({
+    handle: currentFileHandle,
+    name: name || 'untitled.md',
+    relativePath: relativePath || null,
+  });
+}
+
+async function openRestoredFile(record) {
+  const name = record.name || 'untitled.md';
+  const dir = record.relativePath || null;
+  if (isClaimedByOther(fileKeyFor(name, dir), editorInstanceId)) {
+    showToast(`「${name}」正在另一个标签编辑，本标签不自动打开`, 'error');
+    return false;
+  }
+
+  const file = await record.handle.getFile();
+  releaseCurrentFile();
+  currentFileHandle = record.handle;
+  setCurrentDocumentContext({ fileUrl: null, directoryPath: dir });
+  setEditorContent(await file.text());
+  updateFilename(name);
+  markSaved();
+  claimCurrentFile(name, dir);
+  await rememberCurrentDocument({ filename: name });
+  hideOnboarding();
+  showToast(`已恢复: ${name}`, 'success');
+  return true;
+}
+
+/**
+ * 启动时用已保管的句柄恢复：
+ * - 仍为 granted：直接渲染文件树并打开上次文档，全程零弹窗
+ * - 需重新授权：记下句柄，等下一次用户手势调 requestPermission()，
+ *   由 Chrome 弹「本次允许 / 每次访问都允许 / 不允许」
+ */
+async function restoreFromHandles() {
+  const dir = await loadDirectoryHandle();
+  if (!dir) return false;
+
+  if ((await queryReadWrite(dir)) !== 'granted') {
+    pendingDirectoryHandle = dir;
+    installGesturePermissionRetry();
+    return false;
+  }
+
+  directoryHandle = dir;
+  await renderFileTree();
+
+  const record = await loadFileRecord();
+  if (record?.handle && (await queryReadWrite(record.handle)) === 'granted') {
+    try {
+      await openRestoredFile(record);
+    } catch (err) {
+      console.warn('[MD Editor] 恢复上次文件失败，仅保留文件树:', err);
+    }
+  }
+  return true;
+}
+
+async function grantPendingDirectoryHandle() {
+  const handle = pendingDirectoryHandle;
+  if (!handle) return false;
+  pendingDirectoryHandle = null;
+
+  if ((await requestReadWrite(handle)) !== 'granted') return false;
+
+  directoryHandle = handle;
+  await renderFileTree();
+
+  const record = await loadFileRecord();
+  if (record?.handle && (await requestReadWrite(record.handle)) === 'granted') {
+    await openRestoredFile(record).catch(() => {});
+  }
+  showToast(`已连接文件夹: ${handle.name}`, 'success');
+  return true;
+}
+
+function installGesturePermissionRetry() {
+  if (gestureRetryInstalled || !pendingDirectoryHandle) return;
+  gestureRetryInstalled = true;
+
+  const cleanup = () => {
+    document.removeEventListener('pointerdown', handler, true);
+    document.removeEventListener('keydown', handler, true);
+  };
+  function handler(e) {
+    // 双击空白区重选文件夹时，不抢同一次手势去请求旧句柄权限
+    if (e.target?.closest?.('#fileTree') && !e.target?.closest?.('.tree-item')) return;
+    cleanup();
+    grantPendingDirectoryHandle();
+  }
+
+  document.addEventListener('pointerdown', handler, true);
+  document.addEventListener('keydown', handler, true);
+}
+
 async function handleOpenFolder() {
   try {
     directoryHandle = await window.showDirectoryPicker({ mode: 'readwrite' });
+    // 用户主动换了新文件夹，旧的待授权句柄作废
+    pendingDirectoryHandle = null;
+    await saveDirectoryHandle(directoryHandle);
     await renderFileTree();
     showToast(`已打开文件夹: ${directoryHandle.name}`, 'success');
   } catch (err) {
@@ -2048,6 +2193,7 @@ async function openFileFromTree(fileHandle, filename, relativePath) {
     }
 
     claimCurrentFile(filename, dirnameFromRelativePath(relativePath));
+    await rememberFileHandleRecord(filename, dirnameFromRelativePath(relativePath));
     await rememberCurrentDocument({ filename });
     showToast(`已打开: ${filename}`, 'success');
   } catch (err) {
@@ -2181,8 +2327,11 @@ function init() {
 // （用户拖拽 .md 文件到 Chrome 时触发）
 // ==========================================
 async function loadPendingFile() {
-  // 在非扩展环境（dev server）中跳过 storage 读取，但仍尝试本地恢复不可用
-  if (typeof chrome === 'undefined' || !chrome.storage) return;
+  // 非扩展环境（dev server）：没有 chrome.storage，只走句柄恢复
+  if (typeof chrome === 'undefined' || !chrome.storage) {
+    await restoreFromHandles();
+    return;
+  }
 
   // 每个编辑器实例通过 URL 上的 ?i=<instanceId> 标识自己，
   // 以此读取「专属」的 pendingFile_<instanceId>，避免多个实例争用同一个键。
@@ -2195,15 +2344,15 @@ async function loadPendingFile() {
     const pendingFile = result[storageKey];
 
     if (!pendingFile) {
-      // 没有刚拖入的文件时，恢复上次编辑内容（Issue #2）
-      await tryRestoreLastDocument();
+      // 优先用已保管的句柄免弹窗恢复，失败再退回纯正文恢复（Issue #2）
+      if (!(await restoreFromHandles())) await tryRestoreLastDocument();
       return;
     }
 
     // 检查时间戳，超过 30 秒的视为过期
     if (Date.now() - pendingFile.timestamp > 30000) {
       await chrome.storage.local.remove(storageKey);
-      await tryRestoreLastDocument();
+      if (!(await restoreFromHandles())) await tryRestoreLastDocument();
       return;
     }
 
