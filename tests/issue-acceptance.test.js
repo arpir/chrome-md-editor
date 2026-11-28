@@ -213,7 +213,8 @@ test('Issue #3 product taste: no jarring style-preset toolbar; clean highlight +
   }
   // Clean highlighter lives with B/I format tools (preview selection, not HTML chip wall)
   assert.ok(html.includes('id="btnHighlight"'), 'preview highlight control');
-  assert.ok(html.includes('id="btnHelp"'), 'help button required for 说明书');
+  // 底部状态栏只留快捷键与 GitHub 反馈；使用说明图标已按需求移除
+  assert.equal(html.includes('id="btnHelp"'), false, 'help icon removed from status bar');
 });
 
 test('Issue #3: background opens multi-instance URLs (source contract)', () => {
@@ -234,14 +235,25 @@ test('Issue #3: translate-fetch proxy is origin/method/header locked (source con
   const bg = readFileSync(new URL('../public/background.js', import.meta.url), 'utf8');
   assert.match(bg, /sender\.id !== chrome\.runtime\.id/);
   assert.match(bg, /only POST is allowed/);
-  assert.match(bg, /only https urls are allowed/);
+  assert.match(bg, /only http and https urls are allowed/);
   assert.match(bg, /TRANSLATE_ALLOWED_ORIGINS/);
   assert.match(bg, /anthropic-dangerous-direct-browser-access/);
-  const manifest = readFileSync(new URL('../public/manifest.json', import.meta.url), 'utf8');
-  assert.doesNotMatch(manifest, /"scripting"/);
-  assert.doesNotMatch(manifest, /optional_host_permissions/);
-  assert.doesNotMatch(manifest, /https:\/\/\*\/\*/);
-  assert.match(manifest, /script-src 'self'/);
+  // 非预设地址（局域网 http / 自定义中转域名）必须已持有 host 权限才转发
+  assert.match(bg, /hasHostPermission/);
+  assert.match(bg, /permissionPatternFor/);
+
+  const raw = readFileSync(new URL('../public/manifest.json', import.meta.url), 'utf8');
+  const manifest = JSON.parse(raw);
+  assert.equal(manifest.permissions.includes('scripting'), false);
+  // 安装时权限仍收窄：host_permissions 不允许通配主机
+  const wildcardHost = manifest.host_permissions.filter((pat) => {
+    const m = /^[a-z]+:\/\/([^/]*)\//.exec(pat);
+    return !!m && (m[1] === '*' || m[1].startsWith('*.'));
+  });
+  assert.deepEqual(wildcardHost, [], 'no wildcard install-time hosts');
+  // 自定义地址改为运行时逐主机授权，靠 optional_host_permissions 声明
+  assert.deepEqual(manifest.optional_host_permissions, ['https://*/*', 'http://*/*']);
+  assert.match(raw, /script-src 'self'/);
 });
 
 test('Issue #3: onboarding is a real user manual, not tip crumbs', () => {

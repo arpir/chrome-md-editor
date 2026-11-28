@@ -48,7 +48,13 @@
     "https://api.together.xyz/*",
     "https://api.fireworks.ai/*",
     "https://api.deepl.com/*",
-    "https://api-free.deepl.com/*"
+    "https://api-free.deepl.com/*",
+    "http://localhost/*",
+    "http://127.0.0.1/*"
+  ],
+  "optional_host_permissions": [
+    "https://*/*",
+    "http://*/*"
   ],
   "content_scripts": [
     {

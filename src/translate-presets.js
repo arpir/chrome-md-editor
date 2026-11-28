@@ -644,7 +644,7 @@ export const TRANSLATE_PRESETS = [
       { id: 'claude-3-5-haiku', label: 'claude-3-5-haiku' },
     ],
     keyHint: 'sk-...',
-    note: '自建 / 团队 OneAPI·NewAPI·壳站。请在高级选项改成你的域名 /v1',
+    note: '自建 / 团队 OneAPI·NewAPI·壳站。本机服务填 http://127.0.0.1:3000/v1，局域网填 http://192.168.x.x:3425/v1（保存时请求该主机授权）',
     docsUrl: 'https://github.com/songquanpeng/one-api',
     hostOrigins: [],
   },
@@ -696,7 +696,7 @@ export const TRANSLATE_PRESETS = [
       { id: 'gpt-4o', label: 'gpt-4o' },
     ],
     keyHint: 'sk-... 或你的中转 Key',
-    note: '任意 Token Plan / 壳站：填 Base URL（以 /v1 结尾）和模型名即可',
+    note: '任意 Token Plan / 壳站：填 Base URL（以 /v1 结尾）和模型名即可；局域网 http 或自定义域名会在保存时请求该主机授权',
     hostOrigins: [],
   },
 ];
