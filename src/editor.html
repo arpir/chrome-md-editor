@@ -7,73 +7,231 @@
     <link rel="stylesheet" href="./editor.css" />
   </head>
   <body>
-    <!-- 顶部工具栏 -->
-    <header class="toolbar" id="toolbar">
-      <div class="toolbar-left">
-        <div class="logo">
-          <svg
-            width="20"
-            height="20"
-            viewBox="0 0 24 24"
-            fill="none"
-            stroke="currentColor"
-            stroke-width="2"
-          >
-            <path
-              d="M14.5 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V7.5L14.5 2z"
+    
+
+    <!-- 翻译设置弹窗：选预设 + 填 Key，其余已预配置 -->
+    <div class="modal-overlay" id="translateSettingsModal" hidden>
+      <div
+        class="modal-card modal-card--translate"
+        role="dialog"
+        aria-modal="true"
+        aria-labelledby="translateSettingsTitle"
+      >
+        <h2 class="modal-title" id="translateSettingsTitle">翻译设置</h2>
+        <p class="modal-desc">
+          预览区双语对照，不改源码。选好服务后<strong>只需填 API Key</strong>；Base URL 与默认模型已预置（含常见 Token Plan / 中转站）。
+        </p>
+
+        <label class="modal-field">
+          <span>服务预设</span>
+          <select id="translatePreset"></select>
+        </label>
+        <p class="modal-hint" id="translatePresetNote"></p>
+
+        <label class="modal-field">
+          <span>API Key（必填）</span>
+          <input
+            type="password"
+            id="translateApiKey"
+            autocomplete="off"
+            spellcheck="false"
+            placeholder="粘贴你的 Key 即可"
+          />
+        </label>
+
+        <div id="translateModelFields">
+          <label class="modal-field">
+            <span>模型</span>
+            <select id="translateModelSelect"></select>
+          </label>
+          <label class="modal-field" id="translateModelCustomWrap" hidden>
+            <span>自定义模型名</span>
+            <input
+              type="text"
+              id="translateModelCustom"
+              spellcheck="false"
+              placeholder="例如 gpt-4o-mini"
             />
-            <polyline points="14,2 14,8 20,8" />
-            <line x1="16" y1="13" x2="8" y2="13" />
-            <line x1="16" y1="17" x2="8" y2="17" />
-            <polyline points="10,9 9,9 8,9" />
-          </svg>
-          <span class="logo-text">MD Editor</span>
-          <span class="app-version" id="appVersion" title="扩展版本（用于确认是否已重新加载）">v1.4.3</span>
+          </label>
         </div>
-        <div class="file-info">
-          <span class="filename" id="filename">未打开文件</span>
-          <span
-            class="modified-indicator"
-            id="modifiedIndicator"
-            style="display: none"
-            >●</span
-          >
+
+        <label class="modal-field">
+          <span>目标语言</span>
+          <select id="translateTargetLang">
+            <option value="zh-CN" selected>简体中文</option>
+            <option value="zh-TW">繁体中文</option>
+            <option value="ja">日本語</option>
+            <option value="ko">한국어</option>
+          </select>
+        </label>
+
+        <details class="modal-advanced" id="translateAdvanced">
+          <summary>高级选项（一般不用改）</summary>
+          <label class="modal-field">
+            <span>Base URL</span>
+            <input
+              type="url"
+              id="translateBaseUrl"
+              spellcheck="false"
+              placeholder="https://api.example.com/v1"
+            />
+          </label>
+          <label class="modal-field">
+            <span>模型 ID（覆盖上方选择）</span>
+            <input
+              type="text"
+              id="translateModel"
+              spellcheck="false"
+              placeholder="留空则用上方模型"
+            />
+          </label>
+          <p class="modal-hint">
+            自建 OneAPI / 小众 Token 壳站：选「自定义 OpenAI 兼容」或「One API」，再改这里的域名。须以 <code>/v1</code> 结尾（DeepSeek 官方除外）。<code>http://</code> 支持本机（<code>localhost</code> / <code>127.0.0.1</code>）和局域网地址（如 <code>http://192.168.5.40:3425/v1</code>）；Ollama、LM Studio 等本地服务直接填即可。非预设地址会在保存时请求一次该主机的访问授权（覆盖该主机所有端口）。
+          </p>
+        </details>
+
+        <div class="modal-actions">
+          <button type="button" class="modal-btn modal-btn-secondary" id="translateSettingsCancel">
+            取消
+          </button>
+          <button type="button" class="modal-btn modal-btn-primary" id="translateSettingsSave">
+            保存
+          </button>
         </div>
       </div>
+    </div>
 
-      <div class="toolbar-center">
+
+
+        <!-- 主编辑区域 -->
+    <main class="editor-main" id="editorMain">
+      <!-- 文件浏览器侧边栏 -->
+      <aside class="file-sidebar" id="fileSidebar">
+        <div class="sidebar-header">
+          <div class="sidebar-actions">
+            <button class="toolbar-btn view-btn active" id="btnViewSplit" title="分屏模式" data-mode="split">
+              <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
+                <rect x="3" y="3" width="18" height="18" rx="2" />
+                <line x1="12" y1="3" x2="12" y2="21" />
+              </svg>
+            </button>
+            <button class="toolbar-btn" id="btnTranslate" title="阅读翻译：实时预览双语对照（右键打开设置）" aria-pressed="false">
+              <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
+                <path d="M5 8l6 6" />
+                <path d="M4 14l6-6 2-3" />
+                <path d="M2 5h12" />
+                <path d="M7 2h1" />
+                <path d="M22 22l-5-10-5 10" />
+                <path d="M14 18h6" />
+              </svg>
+            </button>
+            <button class="toolbar-btn" id="btnTranslateSettings" title="翻译设置（API Key）">
+              <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
+                <circle cx="12" cy="12" r="3" />
+                <path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 1 1-2.83 2.83l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 1 1-4 0v-.09A1.65 1.65 0 0 0 9 19.4a1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 1 1-2.83-2.83l.06-.06A1.65 1.65 0 0 0 4.68 15a1.65 1.65 0 0 0-1.51-1H3a2 2 0 1 1 0-4h.09A1.65 1.65 0 0 0 4.6 9a1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 1 1 2.83-2.83l.06.06A1.65 1.65 0 0 0 9 4.68a1.65 1.65 0 0 0 1-1.51V3a2 2 0 1 1 4 0v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 1 1 2.83 2.83l-.06.06A1.65 1.65 0 0 0 19.4 9a1.65 1.65 0 0 0 1.51 1H21a2 2 0 1 1 0 4h-.09a1.65 1.65 0 0 0-1.51 1z" />
+              </svg>
+            </button>
+            <button class="toolbar-btn" id="btnTheme" title="切换主题">
+              <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" id="themeIcon">
+                <path d="M21 12.79A9 9 0 1 1 11.21 3 7 7 0 0 0 21 12.79z" />
+              </svg>
+            </button>
+            <div class="toolbar-divider sidebar-divider"></div>
+            <button class="sidebar-action-btn" id="btnRefreshTree" title="刷新">
+              <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
+                <polyline points="23,4 23,10 17,10"/>
+                <path d="M20.49 15a9 9 0 1 1-2.12-9.36L23 10"/>
+              </svg>
+            </button>
+            <button class="sidebar-action-btn" id="btnCollapseSidebar" title="收起侧边栏">
+              <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
+                <polyline points="11,17 6,12 11,7"/>
+                <polyline points="18,17 13,12 18,7"/>
+              </svg>
+            </button>
+          </div>
+        </div>
+        <div class="sidebar-content" id="fileTree">
+          <div class="sidebar-empty">
+            <svg width="32" height="32" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" opacity="0.3">
+              <path d="M22 19a2 2 0 0 1-2 2H4a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h5l2 3h9a2 2 0 0 1 2 2z"/>
+            </svg>
+            <p>双击<br/>打开项目文件夹</p>
+          </div>
+        </div>
+      </aside>
+
+      <!-- 编辑器面板 -->
+      <div class="editor-panel" id="editorPanel">
+        <div class="panel-header">
+          <button
+            class="toolbar-btn mode-switch-btn"
+            id="btnSwitchToPreview"
+            data-mode="preview"
+            title="切换到实时预览"
+          >
+            <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
+              <path d="M11 4H4a2 2 0 0 0-2 2v14a2 2 0 0 0 2 2h14a2 2 0 0 0 2-2v-7" />
+              <path d="M18.5 2.5a2.121 2.121 0 0 1 3 3L12 15l-4 1 1-4 9.5-9.5z" />
+            </svg>
+            <span id="editPanelTitle">源代码</span>
+          </button>
+        </div>
+        <div class="editor-container" id="editorContainer"></div>
+      </div>
+
+      <!-- 拖拽分隔条 -->
+      <div class="resizer" id="resizer">
+        <div class="resizer-handle"></div>
+      </div>
+
+      <!-- 预览面板 -->
+      <div class="preview-panel" id="previewPanel">
+        <div class="panel-header">
+          <button
+            class="toolbar-btn mode-switch-btn"
+            id="btnSwitchToEdit"
+            data-mode="edit"
+            title="切换到源代码"
+          >
+            <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
+              <path d="M1 12s4-8 11-8 11 8 11 8-4 8-11 8-11-8-11-8z" />
+              <circle cx="12" cy="12" r="3" />
+            </svg>
+            <span id="previewPanelTitle">实时预览</span>
+          </button>
+          <span class="panel-header-meta" id="translateStatus" hidden></span>
+        </div>
+        <div class="preview-body" id="previewBody">
+          <div
+            class="preview-container markdown-body"
+            id="previewContainer"
+          ></div>
+          <!-- 文章导航：仅纯预览模式显示 -->
+          <nav class="article-nav" id="articleNav" aria-label="文章导航" hidden>
+            <ul class="toc-list"></ul>
+          </nav>
+        </div>
+      </div>
+    </main>
+
+    <!-- 底部状态栏：左侧光标状态 / 居中格式化按钮 / 右侧字数与入口 -->
+    <footer class="statusbar statusbar-bottom" id="statusbar">
+      <div class="statusbar-left">
+        <span
+          class="modified-indicator"
+          id="modifiedIndicator"
+          style="display: none"
+          title="有未保存的修改"
+          >●</span
+        >
+        <span class="status-item" id="statusWords">字数: 0</span>
+        <span class="status-item" id="statusChars">字符: 0</span>
+        <span class="status-item">Markdown</span>
+      </div>
+      <div class="statusbar-center" id="formatToolbar">
         <!-- 文件操作 -->
         <div class="toolbar-group">
-          <button class="toolbar-btn" id="btnOpen" title="打开文件 (Ctrl+O)">
-            <svg
-              width="16"
-              height="16"
-              viewBox="0 0 24 24"
-              fill="none"
-              stroke="currentColor"
-              stroke-width="2"
-            >
-              <path
-                d="M22 19a2 2 0 0 1-2 2H4a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h5l2 3h9a2 2 0 0 1 2 2z"
-              />
-            </svg>
-          </button>
-          <button class="toolbar-btn" id="btnSave" title="保存文件 (Ctrl+S)">
-            <svg
-              width="16"
-              height="16"
-              viewBox="0 0 24 24"
-              fill="none"
-              stroke="currentColor"
-              stroke-width="2"
-            >
-              <path
-                d="M19 21H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h11l5 5v11a2 2 0 0 1-2 2z"
-              />
-              <polyline points="17,21 17,13 7,13 7,21" />
-              <polyline points="7,3 7,8 15,8" />
-            </svg>
-          </button>
           <button class="toolbar-btn" id="btnNew" title="新建文件">
             <svg
               width="16"
@@ -265,313 +423,34 @@
           </button>
         </div>
       </div>
-
-      <div class="toolbar-right">
-        
-        <button class="toolbar-btn" id="btnHelp" title="使用说明">
-          <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
-            <circle cx="12" cy="12" r="10"/>
-            <path d="M9.09 9a3 3 0 0 1 5.83 1c0 2-3 3-3 3"/>
-            <line x1="12" y1="17" x2="12.01" y2="17"/>
-          </svg>
-        </button>
-<!-- 视图模式 -->
-        <div class="toolbar-group view-mode-group">
-          <button
-            class="toolbar-btn view-btn active"
-            id="btnViewSplit"
-            title="分屏模式"
-            data-mode="split"
-          >
-            <svg
-              width="16"
-              height="16"
-              viewBox="0 0 24 24"
-              fill="none"
-              stroke="currentColor"
-              stroke-width="2"
-            >
-              <rect x="3" y="3" width="18" height="18" rx="2" />
-              <line x1="12" y1="3" x2="12" y2="21" />
-            </svg>
-          </button>
-          <button
-            class="toolbar-btn view-btn"
-            id="btnViewEdit"
-            title="纯编辑模式"
-            data-mode="edit"
-          >
-            <svg
-              width="16"
-              height="16"
-              viewBox="0 0 24 24"
-              fill="none"
-              stroke="currentColor"
-              stroke-width="2"
-            >
-              <path
-                d="M11 4H4a2 2 0 0 0-2 2v14a2 2 0 0 0 2 2h14a2 2 0 0 0 2-2v-7"
-              />
-              <path
-                d="M18.5 2.5a2.121 2.121 0 0 1 3 3L12 15l-4 1 1-4 9.5-9.5z"
-              />
-            </svg>
-          </button>
-          <button
-            class="toolbar-btn view-btn"
-            id="btnViewPreview"
-            title="纯预览模式"
-            data-mode="preview"
-          >
-            <svg
-              width="16"
-              height="16"
-              viewBox="0 0 24 24"
-              fill="none"
-              stroke="currentColor"
-              stroke-width="2"
-            >
-              <path d="M1 12s4-8 11-8 11 8 11 8-4 8-11 8-11-8-11-8z" />
-              <circle cx="12" cy="12" r="3" />
-            </svg>
-          </button>
-        </div>
-
-        <div class="toolbar-divider"></div>
-
-        <!-- 阅读翻译：预览区双语对照（不改源码） -->
-        <div class="toolbar-group translate-group">
-          <button
-            class="toolbar-btn"
-            id="btnTranslate"
-            title="阅读翻译：预览双语对照（右键打开设置）"
-            aria-pressed="false"
-          >
-            <svg
-              width="16"
-              height="16"
-              viewBox="0 0 24 24"
-              fill="none"
-              stroke="currentColor"
-              stroke-width="2"
-            >
-              <path d="M5 8l6 6" />
-              <path d="M4 14l6-6 2-3" />
-              <path d="M2 5h12" />
-              <path d="M7 2h1" />
-              <path d="M22 22l-5-10-5 10" />
-              <path d="M14 18h6" />
-            </svg>
-          </button>
-          <button
-            class="toolbar-btn"
-            id="btnTranslateSettings"
-            title="翻译设置（API Key）"
-          >
-            <svg
-              width="16"
-              height="16"
-              viewBox="0 0 24 24"
-              fill="none"
-              stroke="currentColor"
-              stroke-width="2"
-            >
-              <circle cx="12" cy="12" r="3" />
-              <path
-                d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 1 1-2.83 2.83l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 1 1-4 0v-.09A1.65 1.65 0 0 0 9 19.4a1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 1 1-2.83-2.83l.06-.06A1.65 1.65 0 0 0 4.68 15a1.65 1.65 0 0 0-1.51-1H3a2 2 0 1 1 0-4h.09A1.65 1.65 0 0 0 4.6 9a1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 1 1 2.83-2.83l.06.06A1.65 1.65 0 0 0 9 4.68a1.65 1.65 0 0 0 1-1.51V3a2 2 0 1 1 4 0v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 1 1 2.83 2.83l-.06.06A1.65 1.65 0 0 0 19.4 9a1.65 1.65 0 0 0 1.51 1H21a2 2 0 1 1 0 4h-.09a1.65 1.65 0 0 0-1.51 1z"
-              />
-            </svg>
-          </button>
-        </div>
-
-        <div class="toolbar-divider"></div>
-
-        <!-- 主题切换 -->
-        <button class="toolbar-btn" id="btnTheme" title="切换主题">
-          <svg
-            width="16"
-            height="16"
-            viewBox="0 0 24 24"
-            fill="none"
-            stroke="currentColor"
-            stroke-width="2"
-            id="themeIcon"
-          >
-            <path d="M21 12.79A9 9 0 1 1 11.21 3 7 7 0 0 0 21 12.79z" />
+      <div class="statusbar-right">
+        <button class="toolbar-btn statusbar-mini" id="btnShortcuts" title="快捷键设置">
+          <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
+            <rect x="2" y="6" width="20" height="12" rx="2"/>
+            <path d="M6 10h0M10 10h0M14 10h0M18 10h0M6 14h0M18 14h0"/>
+            <path d="M9 14h6"/>
           </svg>
         </button>
       </div>
-    </header>
+    </footer>
 
-    <!-- 翻译设置弹窗：选预设 + 填 Key，其余已预配置 -->
-    <div class="modal-overlay" id="translateSettingsModal" hidden>
-      <div
-        class="modal-card modal-card--translate"
-        role="dialog"
-        aria-modal="true"
-        aria-labelledby="translateSettingsTitle"
-      >
-        <h2 class="modal-title" id="translateSettingsTitle">翻译设置</h2>
-        <p class="modal-desc">
-          预览区双语对照，不改源码。选好服务后<strong>只需填 API Key</strong>；Base URL 与默认模型已预置（含常见 Token Plan / 中转站）。
-        </p>
+    <!-- 底部工具栏（原顶部 toolbar-center：文件操作 + 格式化） -->
+    
 
-        <label class="modal-field">
-          <span>服务预设</span>
-          <select id="translatePreset"></select>
-        </label>
-        <p class="modal-hint" id="translatePresetNote"></p>
+    
 
-        <label class="modal-field">
-          <span>API Key（必填）</span>
-          <input
-            type="password"
-            id="translateApiKey"
-            autocomplete="off"
-            spellcheck="false"
-            placeholder="粘贴你的 Key 即可"
-          />
-        </label>
 
-        <div id="translateModelFields">
-          <label class="modal-field">
-            <span>模型</span>
-            <select id="translateModelSelect"></select>
-          </label>
-          <label class="modal-field" id="translateModelCustomWrap" hidden>
-            <span>自定义模型名</span>
-            <input
-              type="text"
-              id="translateModelCustom"
-              spellcheck="false"
-              placeholder="例如 gpt-4o-mini"
-            />
-          </label>
-        </div>
-
-        <label class="modal-field">
-          <span>目标语言</span>
-          <select id="translateTargetLang">
-            <option value="zh-CN" selected>简体中文</option>
-            <option value="zh-TW">繁体中文</option>
-            <option value="ja">日本語</option>
-            <option value="ko">한국어</option>
-          </select>
-        </label>
-
-        <details class="modal-advanced" id="translateAdvanced">
-          <summary>高级选项（一般不用改）</summary>
-          <label class="modal-field">
-            <span>Base URL</span>
-            <input
-              type="url"
-              id="translateBaseUrl"
-              spellcheck="false"
-              placeholder="https://api.example.com/v1"
-            />
-          </label>
-          <label class="modal-field">
-            <span>模型 ID（覆盖上方选择）</span>
-            <input
-              type="text"
-              id="translateModel"
-              spellcheck="false"
-              placeholder="留空则用上方模型"
-            />
-          </label>
-          <p class="modal-hint">
-            自建 OneAPI / 小众 Token 壳站：选「自定义 OpenAI 兼容」或「One API」，再改这里的域名。须以 <code>/v1</code> 结尾（DeepSeek 官方除外）。
-          </p>
-        </details>
-
+    <!-- 快捷键设置弹窗 -->
+    <div class="modal-overlay" id="shortcutModal" hidden>
+      <div class="modal-card" role="dialog" aria-modal="true" aria-labelledby="shortcutModalTitle">
+        <h2 class="modal-title" id="shortcutModalTitle">快捷键设置</h2>
+        <p class="modal-desc">点击右侧按键，然后按下新的组合键（需含 Ctrl / Cmd / Alt / Shift，或使用 F1–F12）。改动即时生效并自动保存，Esc 关闭。</p>
+        <div class="shortcut-list" id="shortcutList"></div>
         <div class="modal-actions">
-          <button type="button" class="modal-btn modal-btn-secondary" id="translateSettingsCancel">
-            取消
-          </button>
-          <button type="button" class="modal-btn modal-btn-primary" id="translateSettingsSave">
-            保存
-          </button>
+          <button type="button" class="modal-btn modal-btn-secondary" id="shortcutReset">恢复默认</button>
         </div>
       </div>
     </div>
-
-    <!-- 主编辑区域 -->
-    <main class="editor-main" id="editorMain">
-      <!-- 文件浏览器侧边栏 -->
-      <aside class="file-sidebar" id="fileSidebar">
-        <div class="sidebar-header">
-          <span class="sidebar-title">文件</span>
-          <div class="sidebar-actions">
-            <button class="sidebar-action-btn" id="btnOpenFolder" title="打开文件夹">
-              <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
-                <path d="M22 19a2 2 0 0 1-2 2H4a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h5l2 3h9a2 2 0 0 1 2 2z"/>
-                <line x1="12" y1="11" x2="12" y2="17"/>
-                <line x1="9" y1="14" x2="15" y2="14"/>
-              </svg>
-            </button>
-            <button class="sidebar-action-btn" id="btnRefreshTree" title="刷新">
-              <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
-                <polyline points="23,4 23,10 17,10"/>
-                <path d="M20.49 15a9 9 0 1 1-2.12-9.36L23 10"/>
-              </svg>
-            </button>
-            <button class="sidebar-action-btn" id="btnCollapseSidebar" title="收起侧边栏">
-              <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
-                <polyline points="11,17 6,12 11,7"/>
-                <polyline points="18,17 13,12 18,7"/>
-              </svg>
-            </button>
-          </div>
-        </div>
-        <div class="sidebar-content" id="fileTree">
-          <div class="sidebar-empty">
-            <svg width="32" height="32" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" opacity="0.3">
-              <path d="M22 19a2 2 0 0 1-2 2H4a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h5l2 3h9a2 2 0 0 1 2 2z"/>
-            </svg>
-            <p>点击上方按钮<br/>打开项目文件夹</p>
-          </div>
-        </div>
-      </aside>
-
-      <!-- 编辑器面板 -->
-      <div class="editor-panel" id="editorPanel">
-        <div class="panel-header">
-          <span>编辑</span>
-        </div>
-        <div class="editor-container" id="editorContainer"></div>
-      </div>
-
-      <!-- 拖拽分隔条 -->
-      <div class="resizer" id="resizer">
-        <div class="resizer-handle"></div>
-      </div>
-
-      <!-- 预览面板 -->
-      <div class="preview-panel" id="previewPanel">
-        <div class="panel-header">
-          <span id="previewPanelTitle">预览</span>
-          <span class="panel-header-meta" id="translateStatus" hidden></span>
-        </div>
-        <div
-          class="preview-container markdown-body"
-          id="previewContainer"
-        ></div>
-      </div>
-    </main>
-
-    <!-- 底部状态栏 -->
-    <footer class="statusbar" id="statusbar">
-      <div class="statusbar-left">
-        <span class="status-item" id="statusLines">行: 1</span>
-        <span class="status-item" id="statusCursor">列: 1</span>
-        <span class="status-item" id="statusSelection"></span>
-      </div>
-      <div class="statusbar-right">
-        <span class="status-item" id="statusWords">字数: 0</span>
-        <span class="status-item" id="statusChars">字符: 0</span>
-        <span class="status-item">Markdown</span>
-      </div>
-    </footer>
 
     <script type="module" src="./editor.js"></script>
   </body>

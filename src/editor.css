@@ -127,6 +127,8 @@ body {
   z-index: 10;
 }
 
+/* 底部工具栏已移除：格式化按钮并入顶部状态栏居中显示 */
+
 .toolbar-left,
 .toolbar-center,
 .toolbar-right {
@@ -174,21 +176,6 @@ body {
   border-radius: 4px;
   line-height: 1.4;
   user-select: none;
-}
-
-.file-info {
-  display: flex;
-  align-items: center;
-  gap: 6px;
-}
-
-.filename {
-  font-size: 12px;
-  color: var(--text-secondary);
-  max-width: 200px;
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
 }
 
 .modified-indicator {
@@ -288,7 +275,6 @@ body {
   display: flex;
   flex-direction: column;
   overflow: hidden;
-  transition: flex var(--transition-normal);
 }
 
 .editor-panel {
@@ -306,6 +292,7 @@ body {
   height: var(--panel-header-height);
   display: flex;
   align-items: center;
+  gap: 6px;
   padding: 0 16px;
   font-size: 11px;
   font-weight: 500;
@@ -333,6 +320,13 @@ body {
 .editor-container .cm-editor .cm-scroller {
   overflow: auto;
   font-family: var(--font-mono);
+  scrollbar-width: none; /* Firefox */
+}
+
+/* 源代码区滚动条：与预览区一致，隐藏但保留滚动能力 */
+.editor-container .cm-editor .cm-scroller::-webkit-scrollbar {
+  width: 0;
+  height: 0;
 }
 
 .editor-container .cm-editor.cm-focused {
@@ -375,9 +369,219 @@ body {
 /* Preview Container */
 .preview-container {
   flex: 1;
+  min-width: 0;
   overflow-y: auto;
   padding: 24px 32px;
   background: var(--bg-primary);
+  scrollbar-width: none; /* Firefox */
+}
+
+/* 隐藏滚动条，保留滚动能力 */
+.preview-container::-webkit-scrollbar {
+  width: 0;
+  height: 0;
+}
+
+/* 预览区主体：正文 + 右侧文章导航（绝对定位覆盖） */
+.preview-body {
+  position: relative;
+  display: flex;
+  flex: 1;
+  min-height: 0;
+  overflow: hidden;
+}
+
+/* ==========================================
+   文章导航（TOC）：仅纯预览模式显示
+   样式参考 auto-toc octotree-edge：右侧窄栏、
+   条目 hover 变亮、active 加深 + 行尾横杠标记
+   ========================================== */
+.article-nav {
+  position: absolute;
+  top: 0;
+  right: 0;
+  bottom: 0;
+  width: 300px;
+  padding: 12px 8px 16px 6px;
+  overflow-y: hidden;
+  background: var(--bg-secondary);
+  border-left: 1px solid var(--border-primary);
+  scrollbar-width: none; /* 隐藏导航自身滚动条 */
+  user-select: none;
+  z-index: 4;
+  /* 收起：整体移出，只留 12px 细栏（transform 走合成层，不触发重排） */
+  transform: translateX(288px);
+  transition: transform var(--transition-normal), box-shadow var(--transition-normal);
+  will-change: transform;
+}
+
+/* 收起态完全隐藏内容，只留一条与文件面板一致的分隔线 */
+.article-nav .toc-list {
+  opacity: 0;
+  visibility: hidden;
+  transition: opacity var(--transition-fast);
+}
+
+/* 仅鼠标悬停时展开（不加阴影，左边框与 .file-sidebar 的 border-primary 一致）*/
+.article-nav:hover {
+  transform: translateX(0);
+  overflow-y: auto;
+}
+
+.article-nav:hover .toc-list {
+  opacity: 1;
+  visibility: visible;
+  /* 等面板展开后再淡入，防止过渡中漏出内容 */
+  transition: opacity 100ms ease 80ms;
+}
+
+.article-nav[hidden] {
+  display: none;
+}
+
+.article-nav .toc-list,
+.article-nav .toc-children {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+}
+
+.article-nav .toc-list > li:first-child {
+  margin-top: 0;
+}
+
+.article-nav li {
+  margin: 0;
+  padding: 0;
+}
+
+/* 子级不缩进，靠序号区分层级（与参考样式一致） */
+.article-nav .toc-children {
+  padding-left: 0;
+}
+
+.article-nav .toc-row {
+  position: relative;
+  display: grid;
+  grid-template-columns: 30px minmax(0, 1fr) 14px;
+  align-items: start;
+  gap: 8px;
+  margin: 0 4px;
+  padding: 10px 6px;
+  border-bottom: 1px solid var(--border-subtle);
+  border-radius: 6px;
+  transition: background var(--transition-fast);
+}
+
+/* 仅全文最后一个条目无分隔线（由 JS 添加 toc-last，避免嵌套层末尾在中间造成断线） */
+.article-nav li.toc-last > .toc-row {
+  border-bottom: none;
+}
+
+.article-nav .toc-row:hover {
+  background: var(--bg-hover);
+}
+
+/* 层级序号：左对齐 */
+.article-nav .toc-num {
+  font-size: 11px;
+  line-height: 1.5;
+  color: var(--text-muted);
+  text-align: left;
+  font-variant-numeric: tabular-nums;
+}
+
+.article-nav .toc-link {
+  display: block;
+  overflow: hidden;
+  min-width: 0;
+  padding: 0;
+  font-size: 12px;
+  line-height: 1.5;
+  color: var(--text-secondary);
+  text-decoration: none;
+  white-space: normal;
+  overflow-wrap: anywhere;
+  transition: color var(--transition-fast);
+}
+
+.article-nav .toc-link:hover {
+  color: var(--text-primary);
+}
+
+/* 当前阅读项：圆角内嵌高亮块，分隔线在此断开 */
+.article-nav li.active > .toc-row {
+  background: var(--accent-glow);
+  border-bottom-color: transparent;
+}
+
+/* 当前阅读项：圆角内嵌高亮块，分隔线在此断开 */
+.article-nav li.active > .toc-row {
+  background: var(--accent-glow);
+  border-bottom-color: transparent;
+}
+
+/* 当前项方块变实心（不透明背景自然遮住背后的连线）*/
+.article-nav li.active > .toc-row .toc-marker {
+  background: var(--accent);
+  border-color: var(--accent);
+}
+
+.article-nav li.active > .toc-row > .toc-link {
+  color: var(--text-accent);
+  font-weight: 500;
+}
+
+.article-nav li.active > .toc-row > .toc-num {
+  color: var(--text-accent);
+}
+
+.article-nav li.active-path > .toc-row > .toc-num {
+  color: var(--text-secondary);
+}
+
+/* 右侧缩略轨道：每个标题一个小方块 */
+.article-nav .toc-marker {
+  position: relative;
+  z-index: 2; /* 叠在连线上，靠不透明背景遮住线段 */
+  align-self: center;
+  width: 10px;
+  height: 10px;
+  min-height: 0;
+  border-radius: 3px;
+  background: var(--bg-tertiary);
+  border: 1px solid var(--border-primary);
+  transition: background var(--transition-fast), border-color var(--transition-fast);
+}
+
+/* 连接线：每行在方块列位置画一段竖线，行间首尾相接形成时间轴 */
+.article-nav .toc-row::after {
+  content: '';
+  position: absolute;
+  z-index: 1;
+  right: 15.5px; /* 对齐方块中心（实测行右边距 16px）*/
+  top: -1px; /* 上提 1px 跨过行底边框，避免断线 */
+  bottom: -1px;
+  width: 1px;
+  background: var(--border-primary);
+}
+
+/* 首尾连线各裁到方块中心，不外伸 */
+.article-nav .toc-list > li:first-child > .toc-row::after {
+  top: 50%;
+}
+
+.article-nav li.toc-last > .toc-row::after {
+  bottom: 50%;
+}
+
+.article-nav .toc-row:hover .toc-marker {
+  border-color: var(--text-muted);
+}
+
+.article-nav li.active > .toc-row .toc-marker {
+  background: var(--text-muted);
+  border-color: var(--text-muted);
 }
 
 /* ==========================================
@@ -390,6 +594,7 @@ body {
   position: relative;
   z-index: 5;
   flex-shrink: 0;
+  touch-action: none; /* 指针事件接管，避免触摸时同时滚动 */
   display: flex;
   align-items: center;
   justify-content: center;
@@ -440,6 +645,138 @@ body {
   gap: 12px;
 }
 
+/* ==========================================
+   底部状态栏（光标状态 + 居中格式化工具 + 字数入口）
+   ========================================== */
+.statusbar-bottom {
+  height: 36px;
+  gap: 8px;
+  font-size: 11px;
+}
+
+.statusbar-bottom .statusbar-left {
+  flex: 1 1 0;
+  gap: 8px;
+}
+
+.statusbar-bottom .statusbar-right {
+  flex: 1 1 0;
+  justify-content: flex-end;
+  gap: 8px;
+}
+
+.statusbar-center {
+  flex: 0 0 auto;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 2px;
+  min-width: 0;
+  overflow-x: auto;
+  overflow-y: hidden;
+  scrollbar-width: none;
+}
+
+.statusbar-center::-webkit-scrollbar {
+  display: none;
+}
+
+.statusbar-bottom .toolbar-btn {
+  width: 26px;
+  height: 26px;
+  font-size: 12px;
+}
+
+.statusbar-bottom .toolbar-divider {
+  height: 16px;
+  margin: 0 3px;
+}
+
+/* GitHub 反馈图标链接 */
+.feedback-link {
+  display: flex;
+  align-items: center;
+  color: var(--text-muted);
+  transition: color var(--transition-fast);
+}
+
+.feedback-link:hover {
+  color: var(--text-primary);
+}
+
+.statusbar-mini {
+  width: 22px;
+  height: 22px;
+}
+
+/* ==========================================
+   快捷键设置弹窗
+   ========================================== */
+.shortcut-list {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  margin: 12px 0;
+}
+
+.shortcut-row {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 4px 6px;
+  border-radius: var(--radius-sm);
+}
+
+.shortcut-row:hover {
+  background: var(--bg-hover);
+}
+
+.shortcut-label {
+  flex: 1 1 auto;
+  font-size: 13px;
+  color: var(--text-primary);
+}
+
+.shortcut-key {
+  min-width: 110px;
+  padding: 4px 10px;
+  font-family: var(--font-mono, monospace);
+  font-size: 12px;
+  color: var(--text-secondary);
+  background: var(--bg-primary);
+  border: 1px solid var(--border-primary);
+  border-radius: var(--radius-sm);
+  cursor: pointer;
+  text-align: center;
+}
+
+.shortcut-key:hover {
+  border-color: var(--text-accent);
+  color: var(--text-primary);
+}
+
+.shortcut-row.capturing .shortcut-key {
+  border-color: var(--text-accent);
+  color: var(--text-accent);
+  background: var(--bg-active);
+}
+
+.shortcut-clear {
+  width: 22px;
+  height: 22px;
+  border: none;
+  border-radius: var(--radius-sm);
+  background: transparent;
+  color: var(--text-muted);
+  font-size: 14px;
+  cursor: pointer;
+}
+
+.shortcut-clear:hover {
+  background: var(--bg-hover);
+  color: var(--text-primary);
+}
+
 .status-item {
   display: flex;
   align-items: center;
@@ -467,6 +804,37 @@ body {
   flex: 1;
   border-left: none;
 }
+
+/* 双栏宽度比例：flex-basis 为 0，只按 grow 分配分栏区空间，
+   不写内联样式，因此不会泄漏到单栏模式 */
+.editor-main[data-mode="split"] .editor-panel,
+.editor-main[data-mode="split"] .preview-panel {
+  min-width: 0;
+}
+
+.editor-main[data-mode="split"] .editor-panel {
+  flex: var(--split-editor-grow, 1) 1 0;
+}
+
+.editor-main[data-mode="split"] .preview-panel {
+  flex: var(--split-preview-grow, 1) 1 0;
+}
+
+/* 拖拽中：关掉子树命中测试与选区，避免每帧 hover 重绘与文字选中抖动 */
+.editor-main.is-resizing {
+  cursor: col-resize;
+  user-select: none;
+}
+
+.editor-main.is-resizing .editor-container,
+.editor-main.is-resizing .preview-body,
+.editor-main.is-resizing .panel-header {
+  pointer-events: none;
+}
+
+/* 纯预览：导航条不再遮挡正文（滚动条已隐藏，无需留位） */
+
+/* 纯预览模式：显示文章导航（由 JS 切换 hidden 属性） */
 
 /* ==========================================
    Markdown Preview Styles (GitHub-like)
@@ -1021,26 +1389,7 @@ body {
   outline: none;
 }
 
-.preview-container.editing {
-  box-shadow: inset 0 0 0 2px var(--accent-glow);
-  border-radius: var(--radius-sm);
-}
-
-.preview-container.editing::after {
-  content: '编辑中 — 点击外部区域完成';
-  position: sticky;
-  bottom: 0;
-  left: 0;
-  right: 0;
-  display: block;
-  padding: 6px 12px;
-  font-size: 11px;
-  color: var(--text-muted);
-  background: var(--bg-tertiary);
-  border-top: 1px solid var(--border-subtle);
-  text-align: center;
-  border-radius: 0 0 var(--radius-sm) var(--radius-sm);
-}
+/* WYSIWYG 编辑态不再加内嵌阴影：左侧/下侧会贴着文件面板与状态栏，看起来像阴影 */
 
 /* ==========================================
    File Browser Sidebar
@@ -1068,25 +1417,57 @@ body {
   height: var(--panel-header-height);
   display: flex;
   align-items: center;
-  justify-content: space-between;
-  padding: 0 8px 0 12px;
+  padding: 0 6px;
   background: var(--bg-panel-header);
   border-bottom: 1px solid var(--border-subtle);
   flex-shrink: 0;
 }
 
 .sidebar-title {
-  font-size: 11px;
-  font-weight: 600;
-  color: var(--text-muted);
-  text-transform: uppercase;
-  letter-spacing: 0.5px;
+  display: none;
 }
 
 .sidebar-actions {
   display: flex;
+  flex: 1;
   align-items: center;
   gap: 2px;
+}
+
+/* 面板标题栏的源代码 / 实时预览互切按钮：图标在标题左侧，仅单栏模式可见可点 */
+/* 面板标题：图标 + 文字整体可点（单栏下互切）；双栏下只显示标题文字且不可点 */
+.panel-header .mode-switch-btn {
+  width: auto;
+  height: 24px;
+  gap: 6px;
+  padding: 0 8px;
+  margin-left: -8px;
+  justify-content: flex-start;
+  flex-shrink: 0;
+  color: var(--text-muted);
+  font: inherit;
+  letter-spacing: inherit;
+  text-transform: inherit;
+  border-radius: var(--radius-sm);
+}
+
+.panel-header .mode-switch-btn:not(:disabled):hover {
+  color: var(--text-primary);
+  background: var(--bg-hover);
+}
+
+.panel-header .mode-switch-btn:disabled {
+  cursor: default;
+}
+
+/* 双栏：隐藏图标，仅保留标题文字 */
+.editor-main[data-mode="split"] .mode-switch-btn svg {
+  display: none;
+}
+
+/* 收起侧边栏按钮靠面板右侧 */
+#btnCollapseSidebar {
+  margin-left: auto;
 }
 
 .sidebar-action-btn {
@@ -1108,6 +1489,17 @@ body {
   color: var(--text-primary);
 }
 
+/* 侧边栏标题栏内的视图/翻译/主题按钮：与 sidebar 按钮同尺寸 */
+.sidebar-actions .toolbar-btn {
+  width: 24px;
+  height: 24px;
+}
+
+.sidebar-actions .toolbar-divider {
+  height: 14px;
+  margin: 0 2px;
+}
+
 .sidebar-content {
   flex: 1;
   overflow-y: auto;
@@ -1124,6 +1516,7 @@ body {
   padding: 20px;
   color: var(--text-muted);
   gap: 8px;
+  cursor: pointer;
   text-align: center;
 }
 

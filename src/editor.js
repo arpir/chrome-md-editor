@@ -28,7 +28,21 @@ import { resolvePreviewLinkClickTarget } from './link-support.js';
 import { showOnboarding, hideOnboarding } from './onboarding.js';
 import { initFeedbackButton } from './feedback.js';
 import { rememberLastFile, loadLastFile } from './session-restore.js';
+import {
+  saveDirectoryHandle,
+  loadDirectoryHandle,
+  saveFileRecord,
+  loadFileRecord,
+} from './handle-store.js';
+import {
+  claimFile,
+  releaseFile,
+  isClaimedByOther,
+  CLAIM_HEARTBEAT_MS,
+} from './file-claims.js';
 import { htmlToMarkdown } from './html-to-markdown.js';
+import { createArticleNav } from './article-nav.js';
+import { installShortcuts, initShortcutModal, SHORTCUT_ACTIONS } from './shortcuts.js';
 import { newInstanceId, pendingFileStorageKey } from './instance-id.js';
 import {
   selectionInsideRoot,
@@ -38,6 +52,9 @@ import {
   applyPreviewTranslation,
   clearPreviewTranslations,
   ensureTranslateHostPermission,
+  getTranslateApiOrigin,
+  hostPermissionPattern,
+  needsHostGrantForOrigin,
   loadTranslateSettings,
   normalizeTranslateSettings,
   saveTranslateSettings,
@@ -152,9 +169,22 @@ md.use(function taskListPlugin(md) {
 // ==========================================
 let editor = null;
 let currentFileHandle = null;
+// 每个编辑器标签的实例 ID：跨标签文件认领靠它区分“谁在写这个文件”
+const editorInstanceId =
+  new URLSearchParams(window.location.search).get('i') || `tab-${Date.now()}`;
+let currentFileKey = null; // 当前标签认领的文件键
+let claimHeartbeatTimer = null;
+let pendingDirectoryHandle = null; // 已保管但待授权的文件夹句柄
+let gestureRetryInstalled = false; // 首次手势请求持久授权，只装一次
+let currentFilename = '未打开文件';
+let articleNav = null; // 文章导航（实时预览）
+let shortcutApi = null; // 快捷键 API
+let shortcutModal = null; // 快捷键设置弹窗
 let isModified = false;
 let currentTheme = localStorage.getItem('md-editor-theme') || 'dark';
 let currentViewMode = localStorage.getItem('md-editor-view-mode') || 'split';
+// 最后一个单一模式（edit / preview），分屏按钮用它决定切回哪里
+let lastSingleMode = currentViewMode === 'split' ? 'edit' : currentViewMode;
 let scrollSyncEnabled = true;
 let isPreviewEditing = false; // 防止预览编辑时循环更新
 let mermaidCounter = 0; // mermaid 图表 ID 计数器
@@ -210,10 +240,13 @@ function createEditor() {
 
 ## 快速开始
 
-- 按 \`Ctrl+O\` 打开本地 .md 文件
-- 按 \`Ctrl+S\` 保存当前文件
-- 使用工具栏快捷按钮进行格式化
-- 拖拽中间分隔条调整编辑/预览比例
+- 侧边栏双击空白区打开项目文件夹，点击文件树中的 \`.md\` 打开；或直接把 \`.md\` 拖进窗口
+- 打开已有文件后编辑即自动保存，Ctrl+Z 可回退（无需保存按钮）
+- 重开扩展会自动恢复上次的文件夹与文档；权限提示选「每次访问都允许」后不再弹窗
+- 按 Ctrl+Shift+/（即 Ctrl+?）随时打开或关闭使用说明
+- 使用底部状态栏中间的工具栏按钮进行格式化
+- 侧边栏分栏按钮切换单栏 / 双栏；单栏下点标题左侧图标或按 Ctrl+Shift+E 在源代码与实时预览间互切
+- 实时预览时鼠标停在右边缘展开文章导航
 - **直接在预览区编辑内容**，修改会自动同步回源码
 
 ## 支持的 Markdown 语法
@@ -248,10 +281,9 @@ function hello() {
 
 | 功能 | 快捷键 | 说明 |
 |------|--------|------|
-| 打开 | Ctrl+O | 打开文件 |
-| 保存 | Ctrl+S | 保存文件 |
-| 加粗 | Ctrl+B | 加粗文本 |
-| 斜体 | Ctrl+I | 斜体文本 |
+| 保存 | Ctrl+S | 手动刷盘（固定快捷键，打开文件后已自动保存） |
+| 加粗 | Ctrl+B | 加粗文本（可自定义） |
+| 斜体 | Ctrl+I | 斜体文本（可自定义） |
 
 ### 引用
 
@@ -264,7 +296,7 @@ function hello() {
 graph LR
     A[编辑 Markdown] --> B[实时预览]
     B --> C{满意吗?}
-    C -->|是| D[保存文件]
+    C -->|是| D[自动保存]
     C -->|否| A
 \`\`\`
 
@@ -304,11 +336,7 @@ graph LR
       ...completionKeymap,
       ...lintKeymap,
       indentWithTab,
-      // 自定义快捷键
-      { key: 'Mod-s', run: handleSave, preventDefault: true },
-      { key: 'Mod-o', run: handleOpen, preventDefault: true },
-      { key: 'Mod-b', run: () => wrapSelection('**', '**'), preventDefault: true },
-      { key: 'Mod-i', run: () => wrapSelection('*', '*'), preventDefault: true },
+      // 自定义快捷键改由 shortcuts.js 统一处理（可自定义、全局生效）
     ]),
     markdown({
       base: markdownLanguage,
@@ -324,7 +352,7 @@ graph LR
         markModified();
       }
       if (update.selectionSet) {
-        updateCursorStatus();
+        // 行列状态已从状态栏移除
       }
     }),
   ];
@@ -396,6 +424,9 @@ async function doUpdatePreview() {
   } else {
     setTranslateUiState({ active: false });
   }
+
+  // 文章导航：每次重新渲染后重建标题索引
+  if (articleNav) articleNav.refresh();
 }
 
 async function getTranslateSettings() {
@@ -415,11 +446,11 @@ function setTranslateUiState({ active, busy, error, message } = {}) {
     btn.setAttribute('aria-pressed', active ? 'true' : 'false');
     btn.title = active
       ? '关闭阅读翻译'
-      : '阅读翻译：预览双语对照（右键打开设置）';
+      : '阅读翻译：实时预览双语对照（右键打开设置）';
   }
 
   if (title) {
-    title.textContent = active ? '预览 · 双语' : '预览';
+    title.textContent = active ? '实时预览 · 双语' : '实时预览';
   }
 
   if (previewContainer) {
@@ -689,6 +720,20 @@ function readModelFromForm() {
   return modelSelect.value || '';
 }
 
+/**
+ * 不在预设 / manifest 白名单、也不是本机回环的 origin（局域网 http 也算）——
+ * 保存时需要用户单独授予 host 权限；其余返回 null。
+ */
+function resolveCustomTranslateOrigin(settings) {
+  let origin;
+  try {
+    origin = getTranslateApiOrigin(settings);
+  } catch {
+    return null;
+  }
+  return needsHostGrantForOrigin(origin) ? origin : null;
+}
+
 async function saveTranslateSettingsFromForm() {
   const presetId = document.getElementById('translatePreset')?.value || 'deepseek';
   const preset = getTranslatePreset(presetId);
@@ -713,6 +758,24 @@ async function saveTranslateSettingsFromForm() {
   if (!next.apiKey) {
     showToast('API Key 不能为空', 'error');
     return;
+  }
+
+  // 自定义中转地址（含局域网 http）：必须在点击手势里同步发起
+  // chrome.permissions.request，任何前置 await 会让 Chrome 认为已脱离手势而直接返回 false。
+  const customOrigin = resolveCustomTranslateOrigin(next);
+  const customPattern = customOrigin ? hostPermissionPattern(customOrigin) : '';
+  if (customPattern && typeof chrome !== 'undefined' && chrome.permissions?.request) {
+    const grant = chrome.permissions.request({ origins: [customPattern] });
+    let granted = false;
+    try {
+      granted = await grant;
+    } catch {
+      granted = false;
+    }
+    if (!granted) {
+      showToast(`未获得 ${customPattern} 的访问授权，未保存`, 'error');
+      return;
+    }
   }
 
   translateSettingsCache = await saveTranslateSettings(next);
@@ -1094,7 +1157,6 @@ function syncPreviewToEditor(rerender = false) {
 // ==========================================
 function updateStatus() {
   const content = editor.state.doc.toString();
-  const lines = editor.state.doc.lines;
 
   // 字数（中文+英文）
   const chineseChars = (content.match(/[\u4e00-\u9fff]/g) || []).length;
@@ -1103,37 +1165,18 @@ function updateStatus() {
 
   document.getElementById('statusWords').textContent = `字数: ${wordCount}`;
   document.getElementById('statusChars').textContent = `字符: ${content.length}`;
-  document.getElementById('statusLines').textContent = `行: ${lines}`;
 }
 
-function updateCursorStatus() {
-  const sel = editor.state.selection.main;
-  const line = editor.state.doc.lineAt(sel.head);
-  const col = sel.head - line.from + 1;
-
-  document.getElementById('statusCursor').textContent = `列: ${col}`;
-
-  // 选中文本信息
-  const selStatus = document.getElementById('statusSelection');
-  if (sel.from !== sel.to) {
-    const selectedText = editor.state.sliceDoc(sel.from, sel.to);
-    selStatus.textContent = `已选: ${selectedText.length} 字符`;
-  } else {
-    selStatus.textContent = '';
-  }
-}
+// 行列显示已从状态栏移除
 
 // ==========================================
 // 会话恢复：记住当前文档内容（无法持久化 FileHandle）
 // ==========================================
 async function rememberCurrentDocument(extra = {}) {
   if (!editor) return;
-  const filenameEl = document.getElementById('filename');
   const filename =
     extra.filename ||
-    (filenameEl && filenameEl.textContent && filenameEl.textContent !== '未打开文件'
-      ? filenameEl.textContent
-      : 'untitled.md');
+    (currentFilename && currentFilename !== '未打开文件' ? currentFilename : 'untitled.md');
   await rememberLastFile({
     content: editor.state.doc.toString(),
     filename,
@@ -1154,6 +1197,7 @@ async function tryRestoreLastDocument() {
   }
   setEditorContent(last.content);
   updateFilename(last.filename);
+  releaseCurrentFile();
   currentFileHandle = null;
   markSaved();
   hideOnboarding();
@@ -1163,56 +1207,64 @@ async function tryRestoreLastDocument() {
 
 // ==========================================
 // 文件操作
+// handleOpen 已移除：打开文件统一走侧边栏文件树 / 拖拽 / 双击侧边栏选文件夹
 // ==========================================
-async function handleOpen() {
-  try {
-    const [fileHandle] = await window.showOpenFilePicker({
-      types: [{
-        description: 'Markdown 文件',
-        accept: { 'text/markdown': ['.md', '.markdown', '.mdown', '.mkd', '.mkdn'] },
-      }],
-      multiple: false,
-    });
 
-    const file = await fileHandle.getFile();
-    const content = await file.text();
-
-    currentFileHandle = fileHandle;
-    clearCurrentDocumentContext();
-    setEditorContent(content);
-    updateFilename(file.name);
-    markSaved();
-    await rememberCurrentDocument({ filename: file.name });
-    showToast(`已打开: ${file.name}`, 'success');
-    hideOnboarding();
-  } catch (err) {
-    if (err.name !== 'AbortError') {
-      showToast('打开文件失败: ' + err.message, 'error');
-    }
+async function handleSave() {
+  // 有文件句柄：立即落盘（平时由自动保存接管，Ctrl+S 仅作手动刷盘）
+  if (currentFileHandle) {
+    return saveCurrentDocument({ silent: false });
   }
+  // 新建未保存文档：无法自动定位磁盘路径，走另存为
+  await handleSaveAs();
   return true;
 }
 
-async function handleSave() {
+// ==========================================
+// 自动保存：编辑即保存，撤销/重做同样触发
+// 仅限已有文件句柄的文档；新建文档首次需 Ctrl+S 指定路径
+// ==========================================
+const AUTO_SAVE_DELAY = 600;
+let autoSaveTimer = null;
+let autoSaveInFlight = false;
+let autoSaveQueued = false;
+
+function scheduleAutoSave() {
+  if (!currentFileHandle) return;
+  clearTimeout(autoSaveTimer);
+  autoSaveTimer = setTimeout(() => {
+    saveCurrentDocument({ silent: true });
+  }, AUTO_SAVE_DELAY);
+}
+
+async function saveCurrentDocument({ silent = false } = {}) {
+  if (!currentFileHandle) return false;
+  if (autoSaveInFlight) {
+    autoSaveQueued = true;
+    return false;
+  }
+  autoSaveInFlight = true;
+  clearTimeout(autoSaveTimer);
   try {
-    if (currentFileHandle) {
-      // 保存到已有文件
-      const writable = await currentFileHandle.createWritable();
-      await writable.write(editor.state.doc.toString());
-      await writable.close();
-      markSaved();
-      await rememberCurrentDocument();
-      showToast('文件已保存', 'success');
-    } else {
-      // 另存为
-      await handleSaveAs();
-    }
+    const writable = await currentFileHandle.createWritable();
+    await writable.write(editor.state.doc.toString());
+    await writable.close();
+    markSaved();
+    await rememberCurrentDocument();
+    if (!silent) showToast('文件已保存', 'success');
+    return true;
   } catch (err) {
     if (err.name !== 'AbortError') {
       showToast('保存失败: ' + err.message, 'error');
     }
+    return false;
+  } finally {
+    autoSaveInFlight = false;
+    if (autoSaveQueued) {
+      autoSaveQueued = false;
+      scheduleAutoSave();
+    }
   }
-  return true;
 }
 
 async function handleSaveAs() {
@@ -1234,6 +1286,9 @@ async function handleSaveAs() {
     const savedName = (await fileHandle.getFile()).name;
     updateFilename(savedName);
     markSaved();
+    releaseCurrentFile();
+    claimCurrentFile();
+    await rememberFileHandleRecord();
     await rememberCurrentDocument({ filename: savedName });
     showToast('文件已保存', 'success');
   } catch (err) {
@@ -1244,12 +1299,11 @@ async function handleSaveAs() {
 }
 
 function handleNew() {
-  if (isModified) {
-    if (!confirm('当前文件有未保存的更改，确定要新建文件吗？')) {
-      return;
-    }
-  }
+  // 自动保存模式下无需确认：已有文件的内容已经落盘
+  clearTimeout(autoSaveTimer);
+  releaseCurrentFile();
   currentFileHandle = null;
+  rememberFileHandleRecord();
   clearCurrentDocumentContext();
   setEditorContent('');
   updateFilename('未打开文件');
@@ -1267,19 +1321,28 @@ function setEditorContent(content) {
 }
 
 function updateFilename(name) {
-  document.getElementById('filename').textContent = name;
+  currentFilename = name;
+  document.title =
+    name && name !== '未打开文件'
+      ? `${name} - Markdown Editor v${APP_VERSION}`
+      : `Markdown Editor v${APP_VERSION}`;
 }
 
 function markModified() {
   if (!isModified) {
     isModified = true;
-    document.getElementById('modifiedIndicator').style.display = 'inline';
+    const el = document.getElementById('modifiedIndicator');
+    if (el) el.style.display = 'inline';
   }
+  // 编辑即保存：有文件句柄时延迟自动写盘
+  scheduleAutoSave();
 }
 
 function markSaved() {
   isModified = false;
-  document.getElementById('modifiedIndicator').style.display = 'none';
+  clearTimeout(autoSaveTimer);
+  const el = document.getElementById('modifiedIndicator');
+  if (el) el.style.display = 'none';
 }
 
 // ==========================================
@@ -1397,15 +1460,39 @@ function updateThemeIcon() {
 // 视图模式切换
 // ==========================================
 function setViewMode(mode) {
+  // 记住最后一个单一模式，供分屏按钮切回
+  if (mode !== 'split') lastSingleMode = mode;
   currentViewMode = mode;
   localStorage.setItem('md-editor-view-mode', mode);
 
   document.getElementById('editorMain').setAttribute('data-mode', mode);
 
-  // 更新按钮状态
+  // 更新按钮状态：每个按钮只代表自己的模式
   document.querySelectorAll('.view-btn').forEach(btn => {
     btn.classList.toggle('active', btn.dataset.mode === mode);
   });
+
+  // 分栏按钮只管单栏 / 双栏
+  const splitBtn = document.getElementById('btnViewSplit');
+  if (splitBtn) {
+    splitBtn.title =
+      mode === 'split' ? '双栏显示中：点击回到单栏' : '切换到双栏：源代码与实时预览并列';
+  }
+
+  // 双栏：标题不可点（图标已隐）；单栏：图标 + 文字整体可点
+  const dualMode = mode === 'split';
+  document.querySelectorAll('.mode-switch-btn').forEach((btn) => {
+    btn.disabled = dualMode;
+    btn.title = dualMode
+      ? ''
+      : btn.dataset.mode === 'preview'
+        ? '切换到实时预览'
+        : '切换到源代码';
+  });
+
+  // 文章导航：仅实时预览（单栏）显示
+  const nav = document.getElementById('articleNav');
+  if (nav) nav.hidden = mode !== 'preview';
 
   // 切换后刷新编辑器布局
   if (editor) {
@@ -1413,52 +1500,110 @@ function setViewMode(mode) {
   }
 }
 
+// 源代码 ↔ 实时预览（Ctrl+Shift+E，可自定义；双栏下进入单栏源代码）
+function toggleSourcePreview() {
+  setViewMode(currentViewMode === 'edit' ? 'preview' : 'edit');
+}
+
 // ==========================================
-// 拖拽分屏调整
+// 拖拽分栏调整（双栏宽度比例）
 // ==========================================
+const SPLIT_RATIO_KEY = 'md-editor-split-ratio';
+const SPLIT_MIN_RATIO = 0.2;
+const SPLIT_MAX_RATIO = 0.8;
+
+function clampSplitRatio(ratio) {
+  if (!Number.isFinite(ratio)) return 0.5;
+  return Math.min(SPLIT_MAX_RATIO, Math.max(SPLIT_MIN_RATIO, ratio));
+}
+
+// 比例只写进 CSS 变量，由 [data-mode="split"] 规则消费；单栏模式不受影响
+function applySplitRatio(ratio) {
+  const editorMain = document.getElementById('editorMain');
+  if (!editorMain) return;
+  const pct = clampSplitRatio(ratio) * 100;
+  editorMain.style.setProperty('--split-editor-grow', pct.toFixed(3));
+  editorMain.style.setProperty('--split-preview-grow', (100 - pct).toFixed(3));
+}
+
+function loadSplitRatio() {
+  const raw = Number(localStorage.getItem(SPLIT_RATIO_KEY));
+  return raw > 0 ? clampSplitRatio(raw) : 0.5;
+}
+
 function initResizer() {
   const resizer = document.getElementById('resizer');
   const editorPanel = document.getElementById('editorPanel');
   const previewPanel = document.getElementById('previewPanel');
   const editorMain = document.getElementById('editorMain');
+  if (!resizer || !editorPanel || !previewPanel || !editorMain) return;
 
-  let isResizing = false;
+  applySplitRatio(loadSplitRatio());
 
-  resizer.addEventListener('mousedown', (e) => {
-    isResizing = true;
+  let dragging = false;
+  let pendingX = 0;
+  let frame = 0;
+  let ratio = loadSplitRatio();
+  let metrics = null;
+
+  const commit = () => {
+    frame = 0;
+    if (!dragging || !metrics) return;
+    const avail = metrics.areaWidth - metrics.resizerWidth;
+    if (avail <= 0) return;
+    ratio = clampSplitRatio(
+      (pendingX - metrics.areaLeft - metrics.resizerWidth / 2) / avail,
+    );
+    applySplitRatio(ratio);
+  };
+
+  resizer.addEventListener('pointerdown', (e) => {
+    if (e.button !== 0 || editorMain.dataset.mode !== 'split') return;
+    e.preventDefault();
+    dragging = true;
+    pendingX = e.clientX;
+    metrics = {
+      areaLeft: editorPanel.getBoundingClientRect().left,
+      areaWidth: editorPanel.offsetWidth + resizer.offsetWidth + previewPanel.offsetWidth,
+      resizerWidth: resizer.offsetWidth,
+    };
+    resizer.setPointerCapture(e.pointerId);
+    editorMain.classList.add('is-resizing');
     resizer.classList.add('dragging');
-    document.body.style.cursor = 'col-resize';
-    document.body.style.userSelect = 'none';
+  });
 
-    const startX = e.clientX;
-    const totalWidth = editorMain.offsetWidth;
-    const startEditorWidth = editorPanel.offsetWidth;
+  resizer.addEventListener('pointermove', (e) => {
+    if (!dragging) return;
+    pendingX = e.clientX;
+    // 每帧最多写一次，避免高频重排
+    if (!frame) frame = requestAnimationFrame(commit);
+  });
 
-    function onMouseMove(e) {
-      if (!isResizing) return;
-      const dx = e.clientX - startX;
-      const newEditorWidth = startEditorWidth + dx;
-      const editorPercent = (newEditorWidth / totalWidth) * 100;
-
-      if (editorPercent > 20 && editorPercent < 80) {
-        editorPanel.style.flex = `0 0 ${editorPercent}%`;
-        previewPanel.style.flex = `0 0 ${100 - editorPercent}%`;
-      }
+  const finish = (e) => {
+    if (!dragging) return;
+    dragging = false;
+    if (frame) {
+      cancelAnimationFrame(frame);
+      commit();
     }
-
-    function onMouseUp() {
-      isResizing = false;
-      resizer.classList.remove('dragging');
-      document.body.style.cursor = '';
-      document.body.style.userSelect = '';
-      document.removeEventListener('mousemove', onMouseMove);
-      document.removeEventListener('mouseup', onMouseUp);
-
-      if (editor) editor.requestMeasure();
+    if (e && resizer.hasPointerCapture?.(e.pointerId)) {
+      resizer.releasePointerCapture(e.pointerId);
     }
+    editorMain.classList.remove('is-resizing');
+    resizer.classList.remove('dragging');
+    localStorage.setItem(SPLIT_RATIO_KEY, String(ratio));
+    if (editor) editor.requestMeasure();
+  };
 
-    document.addEventListener('mousemove', onMouseMove);
-    document.addEventListener('mouseup', onMouseUp);
+  resizer.addEventListener('pointerup', finish);
+  resizer.addEventListener('pointercancel', finish);
+
+  // 双击分隔条恢复等分
+  resizer.addEventListener('dblclick', () => {
+    ratio = 0.5;
+    applySplitRatio(ratio);
+    localStorage.setItem(SPLIT_RATIO_KEY, '0.5');
+    if (editor) editor.requestMeasure();
   });
 }
 
@@ -1527,8 +1672,6 @@ function initScrollSync() {
 // ==========================================
 function bindEvents() {
   // 文件操作
-  document.getElementById('btnOpen').addEventListener('click', handleOpen);
-  document.getElementById('btnSave').addEventListener('click', handleSave);
   document.getElementById('btnNew').addEventListener('click', handleNew);
 
   // 格式化按钮
@@ -1547,14 +1690,6 @@ function bindEvents() {
     });
     btnHighlight.addEventListener('click', () => {
       applyPreviewHighlight();
-    });
-  }
-
-  // 使用说明（重新打开引导说明书）
-  const btnHelp = document.getElementById('btnHelp');
-  if (btnHelp) {
-    btnHelp.addEventListener('click', () => {
-      showOnboarding({ force: true, mode: 'guide' });
     });
   }
 
@@ -1597,15 +1732,27 @@ function bindEvents() {
   // 水平线
   document.getElementById('btnHR').addEventListener('click', () => insertBlock('---'));
 
-  // 视图模式
+  // 分栏按钮：单栏 / 双栏互切，双栏下回到最后一个单栏模式
   document.querySelectorAll('.view-btn').forEach(btn => {
+    btn.addEventListener('click', () => {
+      const target = btn.dataset.mode;
+      if (currentViewMode === target) {
+        setViewMode(target === 'split' ? lastSingleMode : 'split');
+      } else {
+        setViewMode(target);
+      }
+    });
+  });
+
+  // 单栏下的源代码 / 实时预览互切（双栏时按钮已隐藏）
+  document.querySelectorAll('.mode-switch-btn').forEach((btn) => {
     btn.addEventListener('click', () => setViewMode(btn.dataset.mode));
   });
 
   // 主题切换
   document.getElementById('btnTheme').addEventListener('click', toggleTheme);
 
-  // 阅读翻译（预览双语对照）
+  // 阅读翻译（实时预览双语对照）
   const btnTranslate = document.getElementById('btnTranslate');
   if (btnTranslate) {
     btnTranslate.addEventListener('click', () => {
@@ -1621,16 +1768,12 @@ function bindEvents() {
   });
   initTranslateSettingsModal();
 
-  // 拦截浏览器默认 Ctrl+S
-  document.addEventListener('keydown', (e) => {
-    if (e.ctrlKey || e.metaKey) {
-      if (e.key === 's') {
-        e.preventDefault();
-        handleSave();
-      } else if (e.key === 'o') {
-        e.preventDefault();
-        handleOpen();
-      }
+  // Ctrl+S 固定保留：新建/拖入文档无文件句柄时，需用户手势才能弹「另存为」
+  // 已有句柄的文档平时已自动保存，此处仅作手动刷盘兜底
+  window.addEventListener('keydown', (e) => {
+    if ((e.ctrlKey || e.metaKey) && !e.altKey && !e.shiftKey && /KeyS/i.test(e.code)) {
+      e.preventDefault();
+      handleSave();
     }
   });
 
@@ -1660,6 +1803,8 @@ function bindEvents() {
         setEditorContent(content);
         updateFilename(file.name);
         currentFileHandle = null; // 拖拽打开无 handle
+        releaseCurrentFile();
+        rememberFileHandleRecord();
         clearCurrentDocumentContext();
         markSaved();
         await rememberCurrentDocument({ filename: file.name });
@@ -1785,6 +1930,139 @@ async function ensureDirectoryPermission(handle, mode = 'read') {
   return (await handle.requestPermission(options)) === 'granted';
 }
 
+// ==========================================
+// 句柄持久化：免弹窗恢复上次的文件夹与文档
+// ==========================================
+function hasFsPermissionApi(handle) {
+  return (
+    typeof handle?.queryPermission === 'function' &&
+    typeof handle?.requestPermission === 'function'
+  );
+}
+
+async function queryReadWrite(handle) {
+  if (!hasFsPermissionApi(handle)) return 'granted';
+  try {
+    return await handle.queryPermission({ mode: 'readwrite' });
+  } catch {
+    return 'prompt';
+  }
+}
+
+async function requestReadWrite(handle) {
+  if (!hasFsPermissionApi(handle)) return 'granted';
+  try {
+    return await handle.requestPermission({ mode: 'readwrite' });
+  } catch {
+    return 'denied';
+  }
+}
+
+/** 记住当前文档的文件句柄；无句柄（新建 / 拖入 / file://）时清除记录 */
+async function rememberFileHandleRecord() {
+  if (!currentFileHandle) {
+    await saveFileRecord(null);
+    return;
+  }
+  await saveFileRecord({
+    handle: currentFileHandle,
+    name: currentFilename,
+    relativePath: currentDirectoryPath,
+  });
+}
+
+async function openRestoredFile(record) {
+  const name = record.name || 'untitled.md';
+  if (isClaimedByOther(fileKeyFor(name, record.relativePath), editorInstanceId)) {
+    showToast(`「${name}」正在另一个标签编辑，本标签不自动打开`, 'error');
+    return false;
+  }
+
+  const file = await record.handle.getFile();
+  releaseCurrentFile();
+  currentFileHandle = record.handle;
+  setCurrentDocumentContext({
+    fileUrl: null,
+    directoryPath: record.relativePath || null,
+  });
+  setEditorContent(await file.text());
+  updateFilename(name);
+  markSaved();
+  claimCurrentFile();
+  await rememberCurrentDocument({ filename: name });
+  hideOnboarding();
+  showToast(`已恢复: ${name}`, 'success');
+  return true;
+}
+
+/**
+ * 启动时用已保管的句柄恢复：
+ * - 仍为 granted：直接渲染文件树并打开上次文档，全程零弹窗
+ * - 需重新授权：记下句柄，等下一次用户手势调 requestPermission()，
+ *   由 Chrome 弹「本次允许 / 每次访问都允许 / 不允许」
+ */
+async function restoreFromHandles() {
+  const dir = await loadDirectoryHandle();
+  if (!dir) return false;
+
+  if ((await queryReadWrite(dir)) !== 'granted') {
+    pendingDirectoryHandle = dir;
+    installGesturePermissionRetry();
+    return false;
+  }
+
+  directoryHandle = dir;
+  await renderFileTree();
+
+  const record = await loadFileRecord();
+  if (record?.handle && (await queryReadWrite(record.handle)) === 'granted') {
+    try {
+      await openRestoredFile(record);
+    } catch (err) {
+      console.warn('[MD Editor] 恢复上次文件失败，仅保留文件树:', err);
+    }
+  }
+  return true;
+}
+
+async function grantPendingDirectoryHandle() {
+  const handle = pendingDirectoryHandle;
+  if (!handle) return false;
+  pendingDirectoryHandle = null;
+
+  if ((await requestReadWrite(handle)) !== 'granted') return false;
+
+  directoryHandle = handle;
+  await renderFileTree();
+
+  const record = await loadFileRecord();
+  if (record?.handle && (await requestReadWrite(record.handle)) === 'granted') {
+    await openRestoredFile(record).catch(() => {});
+  }
+  showToast(`已连接文件夹: ${handle.name}`, 'success');
+  return true;
+}
+
+function installGesturePermissionRetry() {
+  if (gestureRetryInstalled || !pendingDirectoryHandle) return;
+  gestureRetryInstalled = true;
+
+  const cleanup = () => {
+    document.removeEventListener('pointerdown', handler, true);
+    document.removeEventListener('keydown', handler, true);
+  };
+  function handler(e) {
+    // 双击空白区重选文件夹时，不抢同一次手势去请求旧句柄权限
+    const tree = document.getElementById('fileTree');
+    if (e.target?.closest?.('#fileTree') && !e.target?.closest?.('.tree-item')) return;
+    cleanup();
+    grantPendingDirectoryHandle();
+  }
+
+  document.addEventListener('pointerdown', handler, true);
+  document.addEventListener('keydown', handler, true);
+}
+
 function blobToDataUrl(blob) {
   return new Promise((resolve, reject) => {
     const reader = new FileReader();
@@ -1803,6 +2081,9 @@ let isSidebarCollapsed = localStorage.getItem('md-sidebar-collapsed') === 'true'
 async function handleOpenFolder() {
   try {
     directoryHandle = await window.showDirectoryPicker({ mode: 'readwrite' });
+    // 用户主动换了新文件夹，旧的待授权句柄作废
+    pendingDirectoryHandle = null;
+    await saveDirectoryHandle(directoryHandle);
     await renderFileTree();
     showToast(`已打开文件夹: ${directoryHandle.name}`, 'success');
   } catch (err) {
@@ -1851,7 +2132,7 @@ async function renderFileTree() {
     const rootDiv = document.createElement('div');
     rootDiv.className = 'tree-item';
     rootDiv.style.fontWeight = '600';
-    rootDiv.style.paddingLeft = '8px';
+    rootDiv.style.paddingLeft = `${TREE_BASE_PAD}px`;
 
     const rootIcon = document.createElement('span');
     rootIcon.className = 'tree-item-icon';
@@ -1886,10 +2167,18 @@ function renderTreeEntries(parent, entries, depth) {
   }
 }
 
+// 文件树缩进：根标题与第一层条目左对齐，每深一层多缩 16px
+const TREE_BASE_PAD = 8;
+const TREE_INDENT = 16;
+
+function treePaddingLeft(depth) {
+  return `${Math.max(0, depth - 1) * TREE_INDENT + TREE_BASE_PAD}px`;
+}
+
 function renderDirectoryNode(parent, entry, depth) {
   const itemDiv = document.createElement('div');
   itemDiv.className = 'tree-item';
-  itemDiv.style.paddingLeft = `${depth * 16 + 8}px`;
+  itemDiv.style.paddingLeft = treePaddingLeft(depth);
 
   const chevronEl = document.createElement('span');
   chevronEl.className = 'tree-item-chevron';
@@ -1928,7 +2217,7 @@ function renderDirectoryNode(parent, entry, depth) {
 function renderFileNode(parent, entry, depth) {
   const itemDiv = document.createElement('div');
   itemDiv.className = 'tree-item';
-  itemDiv.style.paddingLeft = `${depth * 16 + 24}px`; // 多缩进一点，对齐文件夹下的文件
+  itemDiv.style.paddingLeft = treePaddingLeft(depth);
 
   const isMarkdown = /\.(md|markdown|mdown|mkd|mkdn|txt)$/i.test(entry.name);
   const iconColor = isMarkdown ? 'var(--accent)' : 'var(--text-muted)';
@@ -1960,16 +2249,64 @@ function renderFileNode(parent, entry, depth) {
   parent.appendChild(itemDiv);
 }
 
+// ==========================================
+// 跨标签文件认领：同一个文件只允许一个标签自动写盘
+// ==========================================
+function fileKeyFor(filename, relativePath) {
+  const dir = relativePath || currentDirectoryPath || '';
+  const root = directoryHandle?.name || '';
+  return `${root}::${dir ? `${dir}/` : ''}${filename}`;
+}
+
+function startClaimHeartbeat() {
+  if (claimHeartbeatTimer) return;
+  claimHeartbeatTimer = setInterval(() => {
+    if (currentFileHandle && currentFileKey) {
+      claimFile(currentFileKey, editorInstanceId);
+      return;
+    }
+    clearInterval(claimHeartbeatTimer);
+    claimHeartbeatTimer = null;
+  }, CLAIM_HEARTBEAT_MS);
+}
+
+function claimCurrentFile() {
+  currentFileKey = fileKeyFor(currentFilename, currentDirectoryPath);
+  claimFile(currentFileKey, editorInstanceId);
+  startClaimHeartbeat();
+}
+
+function releaseCurrentFile() {
+  if (currentFileKey) releaseFile(currentFileKey, editorInstanceId);
+  currentFileKey = null;
+}
+
+window.addEventListener('pagehide', () => {
+  releaseCurrentFile();
+  if (claimHeartbeatTimer) {
+    clearInterval(claimHeartbeatTimer);
+    claimHeartbeatTimer = null;
+  }
+});
+
 async function openFileFromTree(fileHandle, filename, relativePath) {
   try {
-    if (isModified) {
-      if (!confirm('当前文件有未保存的更改，确定要打开新文件吗？')) return;
+    // 自动保存模式下无未保存更改；切换前先落盘待写内容
+    if (autoSaveTimer) {
+      clearTimeout(autoSaveTimer);
+      autoSaveTimer = null;
+      await saveCurrentDocument({ silent: true });
     }
+
+    const key = fileKeyFor(filename, dirnameFromRelativePath(relativePath));
+    const readOnly = isClaimedByOther(key, editorInstanceId);
 
     const file = await fileHandle.getFile();
     const content = await file.text();
 
-    currentFileHandle = fileHandle;
+    // 另一个标签已持有写权：本标签只展示内容，不绑句柄、不自动写盘
+    releaseCurrentFile();
+    currentFileHandle = readOnly ? null : fileHandle;
     setCurrentDocumentContext({
       fileUrl: null,
       directoryPath: dirnameFromRelativePath(relativePath),
@@ -1977,9 +2314,17 @@ async function openFileFromTree(fileHandle, filename, relativePath) {
     setEditorContent(content);
     updateFilename(filename);
     markSaved();
+    hideOnboarding();
+
+    if (readOnly) {
+      showToast(`「${filename}」正在另一个标签编辑，本标签不会自动写盘`, 'error');
+      return;
+    }
+
+    claimCurrentFile();
+    await rememberFileHandleRecord();
     await rememberCurrentDocument({ filename });
     showToast(`已打开: ${filename}`, 'success');
-    hideOnboarding();
   } catch (err) {
     showToast('打开文件失败: ' + err.message, 'error');
   }
@@ -2009,8 +2354,11 @@ function toggleSidebar(forceState) {
 }
 
 function initFileSidebar() {
-  // 打开文件夹
-  document.getElementById('btnOpenFolder').addEventListener('click', handleOpenFolder);
+  // 打开文件夹（按钮已从侧边栏标题栏移除，保留拖拽/其他方式入口）
+  const btnOpenFolder = document.getElementById('btnOpenFolder');
+  if (btnOpenFolder) {
+    btnOpenFolder.addEventListener('click', handleOpenFolder);
+  }
 
   // 刷新
   document.getElementById('btnRefreshTree').addEventListener('click', async () => {
@@ -2025,13 +2373,23 @@ function initFileSidebar() {
   // 收起侧边栏
   document.getElementById('btnCollapseSidebar').addEventListener('click', () => toggleSidebar(true));
 
+  // 双击侧边栏空白区打开文件夹（未打开时）
+  const fileTreeEl = document.getElementById('fileTree');
+  if (fileTreeEl) {
+    fileTreeEl.addEventListener('dblclick', (e) => {
+      // 点树条目不换文件夹；其余空白区随时可重选项目文件夹
+      if (e.target.closest('.tree-item')) return;
+      handleOpenFolder();
+    });
+  }
+
   // 添加侧边栏展开的 toggle bar
   const editorMain = document.getElementById('editorMain');
   const toggleBtn = document.createElement('div');
   toggleBtn.className = 'sidebar-toggle';
   toggleBtn.id = 'sidebarToggle';
   toggleBtn.title = '展开文件浏览器';
-  toggleBtn.innerHTML = `<svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><polyline points="9,6 15,12 9,18"/></svg>`;
+  toggleBtn.innerHTML = `<svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><polyline points="13,7 18,12 13,17"/><polyline points="6,7 11,12 6,17"/></svg>`;
   toggleBtn.addEventListener('click', () => toggleSidebar(false));
   editorMain.insertBefore(toggleBtn, editorMain.querySelector('.editor-panel'));
 
@@ -2066,8 +2424,35 @@ function init() {
   // 绑定事件
   bindEvents();
 
+  // 快捷键：统一入口（自定义绑定，捕获阶段生效）
+  shortcutApi = installShortcuts({
+    runAction: (id) => {
+      if (id === 'bold') { wrapSelection('**', '**'); return true; }
+      if (id === 'italic') { wrapSelection('*', '*'); return true; }
+      if (id === 'toggleView') { toggleSourcePreview(); return true; }
+      if (id === 'help') {
+        // 使用说明：开着就关，没开就开（原本的状态栏图标已按需求移除）
+        if (document.getElementById('onboardingOverlay')) {
+          hideOnboarding();
+        } else {
+          showOnboarding({ force: true, mode: 'guide' });
+        }
+        return true;
+      }
+      return false;
+    },
+  });
+  shortcutModal = initShortcutModal({ shortcutApi });
+  document.getElementById('btnShortcuts')?.addEventListener('click', () => shortcutModal.open());
+
   // 初始化分屏拖拽
   initResizer();
+
+  // 初始化文章导航（实时预览）
+  articleNav = createArticleNav({
+    previewContainer: document.getElementById('previewContainer'),
+    navEl: document.getElementById('articleNav'),
+  });
 
   // 初始化预览区可编辑
   initPreviewEditing();
@@ -2111,8 +2496,11 @@ function init() {
 // （用户拖拽 .md 文件到 Chrome 时触发）
 // ==========================================
 async function loadPendingFile() {
-  // 在非扩展环境（dev server）中跳过 storage 读取，但仍尝试本地恢复不可用
-  if (typeof chrome === 'undefined' || !chrome.storage) return;
+  // 非扩展环境（dev server）：没有 chrome.storage，只走句柄恢复
+  if (typeof chrome === 'undefined' || !chrome.storage) {
+    await restoreFromHandles();
+    return;
+  }
 
   // 每个编辑器实例通过 URL 上的 ?i=<instanceId> 标识自己，
   // 以此读取「专属」的 pendingFile_<instanceId>，避免多个实例争用同一个键。
@@ -2125,15 +2513,15 @@ async function loadPendingFile() {
     const pendingFile = result[storageKey];
 
     if (!pendingFile) {
-      // 没有刚拖入的文件时，恢复上次编辑内容（Issue #2）
-      await tryRestoreLastDocument();
+      // 优先用已保管的句柄免弹窗恢复，失败再退回纯正文恢复（Issue #2）
+      if (!(await restoreFromHandles())) await tryRestoreLastDocument();
       return;
     }
 
     // 检查时间戳，超过 30 秒的视为过期
     if (Date.now() - pendingFile.timestamp > 30000) {
       await chrome.storage.local.remove(storageKey);
-      await tryRestoreLastDocument();
+      if (!(await restoreFromHandles())) await tryRestoreLastDocument();
       return;
     }
 
@@ -2145,6 +2533,8 @@ async function loadPendingFile() {
     setEditorContent(pendingFile.content);
     updateFilename(pendingFile.filename);
     currentFileHandle = null; // file:// 打开无法获得 FileHandle
+    releaseCurrentFile();
+    rememberFileHandleRecord();
     markSaved();
     await rememberCurrentDocument({
       filename: pendingFile.filename,
