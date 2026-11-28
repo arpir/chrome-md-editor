@@ -12,7 +12,7 @@ function newInstanceId() {
 // 翻译 API 代理
 // 扩展页 fetch 会走 CORS；service worker + host_permissions 不走 CORS，
 // 可发送 x-api-key / anthropic-version 等自定义头（MiniMax Anthropic 必需）。
-// Locked down: same-extension sender, POST, https + host_permissions origins only.
+// Locked down: same-extension sender, POST, https 白名单 origin（或本机回环 http）only。
 // Keep TRANSLATE_ALLOWED_ORIGINS in sync with public/manifest.json host_permissions.
 // ==========================================
 const TRANSLATE_ALLOWED_ORIGINS = new Set([
@@ -63,6 +63,14 @@ function pickAllowedHeaders(headers) {
   return out;
 }
 
+// http 只放行本机回环地址：Ollama / LM Studio / llama.cpp / 自建 OneAPI·NewAPI
+// 这类本地服务默认只监听 127.0.0.1，走明文且不出本机，风险可控。
+function isLoopbackTranslateHost(hostname) {
+  const host = String(hostname || '').toLowerCase().replace(/^\[|\]$/g, '');
+  if (host === 'localhost' || host === '::1') return true;
+  return /^127\.\d{1,3}\.\d{1,3}\.\d{1,3}$/.test(host); // 127.0.0.0/8
+}
+
 function parseAllowedTranslateUrl(url) {
   if (!url || typeof url !== 'string') {
     return { ok: false, error: 'missing url' };
@@ -73,16 +81,55 @@ function parseAllowedTranslateUrl(url) {
   } catch {
     return { ok: false, error: 'invalid url' };
   }
-  if (parsed.protocol !== 'https:') {
-    return { ok: false, error: 'only https urls are allowed' };
-  }
-  if (!TRANSLATE_ALLOWED_ORIGINS.has(parsed.origin)) {
-    return { ok: false, error: 'origin not allowed' };
-  }
   if (parsed.username || parsed.password) {
     return { ok: false, error: 'url credentials not allowed' };
   }
-  return { ok: true, url: parsed.href };
+  if (parsed.protocol === 'http:') {
+    // 本机回环：manifest 已带 http://localhost/* 与 http://127.0.0.1/*，无需再授权
+    if (isLoopbackTranslateHost(parsed.hostname)) {
+      return { ok: true, url: parsed.href, kind: 'loopback', origin: parsed.origin };
+    }
+    // 局域网 / 内网明文服务：改为要求用户显授予该主机权限
+    return { ok: true, url: parsed.href, kind: 'custom', origin: parsed.origin };
+  }
+  if (parsed.protocol !== 'https:') {
+    return { ok: false, error: 'only http and https urls are allowed' };
+  }
+  if (TRANSLATE_ALLOWED_ORIGINS.has(parsed.origin)) {
+    return { ok: true, url: parsed.href, kind: 'allowlist', origin: parsed.origin };
+  }
+  // 其余 https 域名（自建 OneAPI / Token 壳站）不再一律拒掉，
+  // 改为要求用户已显授予该域名的 host 权限（保存设置时弹窗授予）。
+  return { ok: true, url: parsed.href, kind: 'custom', origin: parsed.origin };
+}
+
+/**
+ * host 权限的 match pattern：去掉端口。
+ * 不带端口的模式匹配该主机上的一切端口，兼容性比带端口的写法稳。
+ */
+function permissionPatternFor(origin) {
+  try {
+    const u = new URL(origin);
+    return `${u.protocol}//${u.hostname}/*`;
+  } catch {
+    return '';
+  }
+}
+
+/** 扩展当前是否已持有该 origin 所属主机的 host 权限 */
+function hasHostPermission(origin) {
+  return new Promise((resolve) => {
+    const pattern = permissionPatternFor(origin);
+    if (!pattern || !chrome.permissions || typeof chrome.permissions.contains !== 'function') {
+      resolve(false);
+      return;
+    }
+    try {
+      chrome.permissions.contains({ origins: [pattern] }, (granted) => resolve(!!granted));
+    } catch {
+      resolve(false);
+    }
+  });
 }
 
 function isEditorSender(sender) {
@@ -122,6 +169,14 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
   const body = payload.body == null ? undefined : String(payload.body);
 
   (async () => {
+    if (parsed.kind === 'custom' && !(await hasHostPermission(parsed.origin))) {
+      sendResponse({
+        ok: false,
+        status: 0,
+        error: `origin not allowed（请在翻译设置里重新保存，授权 ${permissionPatternFor(parsed.origin) || parsed.origin}）`,
+      });
+      return;
+    }
     try {
       const res = await fetch(parsed.url, {
         method: 'POST',

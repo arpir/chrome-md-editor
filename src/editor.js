@@ -38,6 +38,9 @@ import {
   applyPreviewTranslation,
   clearPreviewTranslations,
   ensureTranslateHostPermission,
+  getTranslateApiOrigin,
+  hostPermissionPattern,
+  needsHostGrantForOrigin,
   loadTranslateSettings,
   normalizeTranslateSettings,
   saveTranslateSettings,
@@ -689,6 +692,20 @@ function readModelFromForm() {
   return modelSelect.value || '';
 }
 
+/**
+ * 不在预设 / manifest 白名单、也不是本机回环的 origin（局域网 http 也算）——
+ * 保存时需要用户单独授予 host 权限；其余返回 null。
+ */
+function resolveCustomTranslateOrigin(settings) {
+  let origin;
+  try {
+    origin = getTranslateApiOrigin(settings);
+  } catch {
+    return null;
+  }
+  return needsHostGrantForOrigin(origin) ? origin : null;
+}
+
 async function saveTranslateSettingsFromForm() {
   const presetId = document.getElementById('translatePreset')?.value || 'deepseek';
   const preset = getTranslatePreset(presetId);
@@ -713,6 +730,24 @@ async function saveTranslateSettingsFromForm() {
   if (!next.apiKey) {
     showToast('API Key 不能为空', 'error');
     return;
+  }
+
+  // 自定义中转地址（含局域网 http）：必须在点击手势里同步发起
+  // chrome.permissions.request，任何前置 await 会让 Chrome 认为已脱离手势而直接返回 false。
+  const customOrigin = resolveCustomTranslateOrigin(next);
+  const customPattern = customOrigin ? hostPermissionPattern(customOrigin) : '';
+  if (customPattern && typeof chrome !== 'undefined' && chrome.permissions?.request) {
+    const grant = chrome.permissions.request({ origins: [customPattern] });
+    let granted = false;
+    try {
+      granted = await grant;
+    } catch {
+      granted = false;
+    }
+    if (!granted) {
+      showToast(`未获得 ${customPattern} 的访问授权，未保存`, 'error');
+      return;
+    }
   }
 
   translateSettingsCache = await saveTranslateSettings(next);

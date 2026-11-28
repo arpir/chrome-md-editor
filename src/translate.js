@@ -676,7 +676,44 @@ const MANIFEST_HOST_ORIGINS = new Set([
   'https://api.fireworks.ai',
   'https://api.deepl.com',
   'https://api-free.deepl.com',
+  // 本机服务（带任意端口，见下方回环判断）
+  'http://localhost',
+  'http://127.0.0.1',
 ]);
+
+/**
+ * host 权限的 match pattern：去掉端口，覆盖该主机一切端口。
+ * 与 public/background.js 的 permissionPatternFor 保持一致。
+ */
+export function hostPermissionPattern(origin) {
+  try {
+    const u = new URL(origin);
+    if (u.protocol !== 'http:' && u.protocol !== 'https:') return '';
+    return `${u.protocol}//${u.hostname}/*`;
+  } catch {
+    return '';
+  }
+}
+
+/** 需要用户单独授权（不在预设 / manifest 白名单、也不是本机回环）的 origin */
+export function needsHostGrantForOrigin(origin) {
+  if (!origin) return false;
+  if (isLoopbackTranslateOrigin(origin)) return false;
+  return !isManifestHostOrigin(origin);
+}
+
+/** 本机回环 origin：http://localhost:3000 / http://127.0.0.1:11434 / http://[::1]:8080 */
+export function isLoopbackTranslateOrigin(origin) {
+  const o = String(origin || '').toLowerCase();
+  let host;
+  try {
+    host = new URL(o).hostname.replace(/^\[|\]$/g, '');
+  } catch {
+    return false;
+  }
+  if (host === 'localhost' || host === '::1') return true;
+  return /^127\.\d{1,3}\.\d{1,3}\.\d{1,3}$/.test(host);
+}
 
 /**
  * True if origin is covered by install-time host_permissions.
@@ -684,6 +721,7 @@ const MANIFEST_HOST_ORIGINS = new Set([
 export function isManifestHostOrigin(origin) {
   const o = String(origin || '').replace(/\/+$/, '').toLowerCase();
   if (!o) return false;
+  if (isLoopbackTranslateOrigin(o)) return true;
   if (MANIFEST_HOST_ORIGINS.has(o)) return true;
   for (const pattern of collectPresetHostPatterns()) {
     // patterns look like "https://api.stepfun.com/*"

@@ -17,6 +17,9 @@ import {
   ensureTranslateHostPermission,
   getTranslateApiOrigin,
   isManifestHostOrigin,
+  isLoopbackTranslateOrigin,
+  hostPermissionPattern,
+  needsHostGrantForOrigin,
   extractAnthropicText,
   extensionFetch,
 } from '../src/translate.js';
@@ -452,4 +455,60 @@ test('callTranslateApi DeepL path builds expected result', async () => {
   }, { fetchImpl });
 
   assert.deepEqual(out, ['你好']);
+});
+
+test('loopback translate origins are recognized on any port', () => {
+  assert.equal(isLoopbackTranslateOrigin('http://localhost:3000'), true);
+  assert.equal(isLoopbackTranslateOrigin('http://127.0.0.1:11434'), true);
+  assert.equal(isLoopbackTranslateOrigin('http://[::1]:1234'), true);
+  assert.equal(isLoopbackTranslateOrigin('http://LOCALHOST'), true);
+  assert.equal(isLoopbackTranslateOrigin('http://localhost.evil.test'), false);
+  assert.equal(isLoopbackTranslateOrigin('http://192.168.1.10:3000'), false);
+  assert.equal(isLoopbackTranslateOrigin('https://api.openai.com'), false);
+  assert.equal(isLoopbackTranslateOrigin(''), false);
+  assert.equal(isLoopbackTranslateOrigin('not a url'), false);
+});
+
+test('manifest host check covers loopback services and preset hosts', () => {
+  assert.equal(isManifestHostOrigin('http://localhost:3000'), true);
+  assert.equal(isManifestHostOrigin('http://127.0.0.1:11434'), true);
+  assert.equal(isManifestHostOrigin('https://api.minimaxi.com'), true);
+  assert.equal(isManifestHostOrigin('https://evil.example.com'), false);
+});
+
+test('custom relay origins are classified as needing a grant', () => {
+  const custom = {
+    presetId: 'custom',
+    provider: 'openai',
+    apiKey: 'sk-test',
+    baseUrl: 'https://relay.example.com/v1',
+    model: 'gpt-4o-mini',
+    targetLang: 'zh-CN',
+    useCustomEndpoint: true,
+  };
+  const origin = getTranslateApiOrigin(custom);
+  assert.equal(origin, 'https://relay.example.com');
+  assert.equal(isManifestHostOrigin(origin), false);
+  assert.equal(isLoopbackTranslateOrigin(origin), false);
+
+  const preset = { ...custom, presetId: 'openai', baseUrl: 'https://api.openai.com/v1', useCustomEndpoint: false };
+  assert.equal(isManifestHostOrigin(getTranslateApiOrigin(preset)), true);
+});
+
+test("host permission patterns drop the port", () => {
+  assert.equal(hostPermissionPattern("http://192.168.5.40:3425"), "http://192.168.5.40/*");
+  assert.equal(hostPermissionPattern("https://relay.example.com"), "https://relay.example.com/*");
+  assert.equal(hostPermissionPattern("https://api.openai.com:8443"), "https://api.openai.com/*");
+  assert.equal(hostPermissionPattern("ftp://localhost"), "");
+  assert.equal(hostPermissionPattern(""), "");
+  assert.equal(hostPermissionPattern("garbage"), "");
+});
+
+test("needsHostGrantForOrigin classifies loopback, preset, LAN and custom hosts", () => {
+  assert.equal(needsHostGrantForOrigin("http://127.0.0.1:11434"), false);
+  assert.equal(needsHostGrantForOrigin("http://localhost:3000"), false);
+  assert.equal(needsHostGrantForOrigin("https://api.openai.com"), false);
+  assert.equal(needsHostGrantForOrigin("http://192.168.5.40:3425"), true);
+  assert.equal(needsHostGrantForOrigin("http://nas.internal:3000"), true);
+  assert.equal(needsHostGrantForOrigin("https://relay.example.com"), true);
 });
