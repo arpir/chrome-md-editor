@@ -1,6 +1,7 @@
 // ==========================================
 // Session restore - last opened document
-// Chrome FileSystem handles cannot persist; we restore content + name.
+// 正文快照走 chrome.storage，作为拿不到句柄时的兜底；
+// 句柄本身由 handle-store.js 存进 IndexedDB（见那边说明）。
 // ==========================================
 
 export const LAST_FILE_KEY = 'lastFile';
