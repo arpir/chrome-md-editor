@@ -31,6 +31,12 @@ import { rememberLastFile, loadLastFile } from './session-restore.js';
 import { htmlToMarkdown } from './html-to-markdown.js';
 import { newInstanceId, pendingFileStorageKey } from './instance-id.js';
 import {
+  claimFile,
+  releaseFile,
+  isClaimedByOther,
+  CLAIM_HEARTBEAT_MS,
+} from './file-claims.js';
+import {
   selectionInsideRoot,
   toggleMarkOnRange,
 } from './preview-format.js';
@@ -152,6 +158,11 @@ md.use(function taskListPlugin(md) {
 // ==========================================
 let editor = null;
 let currentFileHandle = null;
+// 每个编辑器标签的实例 ID：跳标签文件认领靠它区分“谁在写这个文件”
+const editorInstanceId =
+  new URLSearchParams(window.location.search).get('i') || `tab-${Date.now()}`;
+let currentFileKey = null;
+let claimHeartbeatTimer = null;
 let isModified = false;
 let currentTheme = localStorage.getItem('md-editor-theme') || 'dark';
 let currentViewMode = localStorage.getItem('md-editor-view-mode') || 'split';
@@ -1234,6 +1245,8 @@ async function handleSaveAs() {
     const savedName = (await fileHandle.getFile()).name;
     updateFilename(savedName);
     markSaved();
+    releaseCurrentFile();
+    claimCurrentFile(savedName, null);
     await rememberCurrentDocument({ filename: savedName });
     showToast('文件已保存', 'success');
   } catch (err) {
@@ -1250,6 +1263,7 @@ function handleNew() {
     }
   }
   currentFileHandle = null;
+  releaseCurrentFile();
   clearCurrentDocumentContext();
   setEditorContent('');
   updateFilename('未打开文件');
@@ -1660,6 +1674,7 @@ function bindEvents() {
         setEditorContent(content);
         updateFilename(file.name);
         currentFileHandle = null; // 拖拽打开无 handle
+        releaseCurrentFile();
         clearCurrentDocumentContext();
         markSaved();
         await rememberCurrentDocument({ filename: file.name });
@@ -1960,16 +1975,64 @@ function renderFileNode(parent, entry, depth) {
   parent.appendChild(itemDiv);
 }
 
+// ==========================================
+// 跳标签文件认领：同一个文件只允许一个标签持有写权
+// ==========================================
+function fileKeyFor(filename, relativePath) {
+  const dir = relativePath || currentDirectoryPath || '';
+  const root = directoryHandle?.name || '';
+  return `${root}::${dir ? `${dir}/` : ''}${filename}`;
+}
+
+function startClaimHeartbeat() {
+  if (claimHeartbeatTimer) return;
+  claimHeartbeatTimer = setInterval(() => {
+    if (currentFileHandle && currentFileKey) {
+      claimFile(currentFileKey, editorInstanceId);
+      return;
+    }
+    clearInterval(claimHeartbeatTimer);
+    claimHeartbeatTimer = null;
+  }, CLAIM_HEARTBEAT_MS);
+}
+
+function claimCurrentFile(filename, relativePath) {
+  currentFileKey = fileKeyFor(filename, relativePath);
+  claimFile(currentFileKey, editorInstanceId);
+  startClaimHeartbeat();
+}
+
+function releaseCurrentFile() {
+  if (currentFileKey) releaseFile(currentFileKey, editorInstanceId);
+  currentFileKey = null;
+}
+
+window.addEventListener('pagehide', () => {
+  releaseCurrentFile();
+  if (claimHeartbeatTimer) {
+    clearInterval(claimHeartbeatTimer);
+    claimHeartbeatTimer = null;
+  }
+});
+
 async function openFileFromTree(fileHandle, filename, relativePath) {
   try {
     if (isModified) {
       if (!confirm('当前文件有未保存的更改，确定要打开新文件吗？')) return;
     }
 
+    // 另一个标签已持有写权：本标签只展示内容，不绑句柄，
+    // 因此 Ctrl+S / 保存按钮会走另存为，不会静默覆盖对方
+    const readOnly = isClaimedByOther(
+      fileKeyFor(filename, dirnameFromRelativePath(relativePath)),
+      editorInstanceId,
+    );
+
     const file = await fileHandle.getFile();
     const content = await file.text();
 
-    currentFileHandle = fileHandle;
+    releaseCurrentFile();
+    currentFileHandle = readOnly ? null : fileHandle;
     setCurrentDocumentContext({
       fileUrl: null,
       directoryPath: dirnameFromRelativePath(relativePath),
@@ -1977,9 +2040,16 @@ async function openFileFromTree(fileHandle, filename, relativePath) {
     setEditorContent(content);
     updateFilename(filename);
     markSaved();
+    hideOnboarding();
+
+    if (readOnly) {
+      showToast(`「${filename}」正在另一个标签编辑，本标签不会写入该文件`, 'error');
+      return;
+    }
+
+    claimCurrentFile(filename, dirnameFromRelativePath(relativePath));
     await rememberCurrentDocument({ filename });
     showToast(`已打开: ${filename}`, 'success');
-    hideOnboarding();
   } catch (err) {
     showToast('打开文件失败: ' + err.message, 'error');
   }
