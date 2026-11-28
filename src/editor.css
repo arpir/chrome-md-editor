@@ -1456,3 +1456,74 @@ body {
   background: var(--bg-hover);
   color: var(--text-primary);
 }
+.shortcut-list {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  margin: 12px 0;
+}
+
+.shortcut-row {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 4px 6px;
+  border-radius: var(--radius-sm);
+}
+
+.shortcut-row:hover {
+  background: var(--bg-hover);
+}
+
+.shortcut-label {
+  flex: 1 1 auto;
+  font-size: 13px;
+  color: var(--text-primary);
+}
+
+.shortcut-key {
+  min-width: 110px;
+  padding: 4px 10px;
+  font-family: var(--font-mono, monospace);
+  font-size: 12px;
+  color: var(--text-secondary);
+  background: var(--bg-primary);
+  border: 1px solid var(--border-primary);
+  border-radius: var(--radius-sm);
+  cursor: pointer;
+  text-align: center;
+}
+
+.shortcut-key:hover {
+  border-color: var(--text-accent);
+  color: var(--text-primary);
+}
+
+.shortcut-row.capturing .shortcut-key {
+  border-color: var(--text-accent);
+  color: var(--text-accent);
+  background: var(--bg-active);
+}
+
+.shortcut-clear {
+  width: 22px;
+  height: 22px;
+  border: none;
+  border-radius: var(--radius-sm);
+  background: transparent;
+  color: var(--text-muted);
+  font-size: 14px;
+  cursor: pointer;
+}
+
+.shortcut-clear:hover {
+  background: var(--bg-hover);
+  color: var(--text-primary);
+}
+
+.status-item {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+}
+

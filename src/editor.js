@@ -30,6 +30,7 @@ import { initFeedbackButton } from './feedback.js';
 import { rememberLastFile, loadLastFile } from './session-restore.js';
 import { htmlToMarkdown } from './html-to-markdown.js';
 import { newInstanceId, pendingFileStorageKey } from './instance-id.js';
+import { installShortcuts, initShortcutModal } from './shortcuts.js';
 import {
   selectionInsideRoot,
   toggleMarkOnRange,
@@ -151,6 +152,8 @@ md.use(function taskListPlugin(md) {
 // 状态管理
 // ==========================================
 let editor = null;
+let shortcutApi = null; // 可自定义快捷键 API
+let shortcutModal = null; // 快捷键设置弹窗
 let currentFileHandle = null;
 let isModified = false;
 let currentTheme = localStorage.getItem('md-editor-theme') || 'dark';
@@ -307,8 +310,7 @@ graph LR
       // 自定义快捷键
       { key: 'Mod-s', run: handleSave, preventDefault: true },
       { key: 'Mod-o', run: handleOpen, preventDefault: true },
-      { key: 'Mod-b', run: () => wrapSelection('**', '**'), preventDefault: true },
-      { key: 'Mod-i', run: () => wrapSelection('*', '*'), preventDefault: true },
+      // 加粗 / 斜体改由 shortcuts.js 统一处理，否则用户改绑后编辑器内仍会命中旧键位
     ]),
     markdown({
       base: markdownLanguage,
@@ -2068,6 +2070,30 @@ function init() {
 
   // 初始化分屏拖拽
   initResizer();
+
+  // 可自定义快捷键：统一入口，捕获阶段生效，编辑器内外都可用
+  shortcutApi = installShortcuts({
+    runAction: (id) => {
+      if (id === 'bold') { wrapSelection('**', '**'); return true; }
+      if (id === 'italic') { wrapSelection('*', '*'); return true; }
+      if (id === 'toggleView') {
+        setViewMode(currentViewMode === 'edit' ? 'preview' : 'edit');
+        return true;
+      }
+      if (id === 'help') {
+        // 使用说明：开着就关，没开就开
+        if (document.getElementById('onboardingOverlay')) {
+          hideOnboarding();
+        } else {
+          showOnboarding({ force: true, mode: 'guide' });
+        }
+        return true;
+      }
+      return false;
+    },
+  });
+  shortcutModal = initShortcutModal({ shortcutApi });
+  document.getElementById('btnShortcuts')?.addEventListener('click', () => shortcutModal.open());
 
   // 初始化预览区可编辑
   initPreviewEditing();

@@ -268,6 +268,13 @@
 
       <div class="toolbar-right">
         
+        <button class="toolbar-btn" id="btnShortcuts" title="快捷键设置">
+          <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
+            <rect x="2" y="6" width="20" height="12" rx="2"/>
+            <path d="M6 10h0M10 10h0M14 10h0M18 10h0M6 14h0M18 14h0"/>
+            <path d="M9 14h6"/>
+          </svg>
+        </button>
         <button class="toolbar-btn" id="btnHelp" title="使用说明">
           <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
             <circle cx="12" cy="12" r="10"/>
@@ -572,6 +579,18 @@
         <span class="status-item">Markdown</span>
       </div>
     </footer>
+
+    <!-- 快捷键设置弹窗 -->
+    <div class="modal-overlay" id="shortcutModal" hidden>
+      <div class="modal-card" role="dialog" aria-modal="true" aria-labelledby="shortcutModalTitle">
+        <h2 class="modal-title" id="shortcutModalTitle">快捷键设置</h2>
+        <p class="modal-desc">点击右侧按键，然后按下新的组合键（需含 Ctrl / Cmd / Alt / Shift，或使用 F1–F12）。改动即时生效并自动保存，Esc 关闭。</p>
+        <div class="shortcut-list" id="shortcutList"></div>
+        <div class="modal-actions">
+          <button type="button" class="modal-btn modal-btn-secondary" id="shortcutReset">恢复默认</button>
+        </div>
+      </div>
+    </div>
 
     <script type="module" src="./editor.js"></script>
   </body>
